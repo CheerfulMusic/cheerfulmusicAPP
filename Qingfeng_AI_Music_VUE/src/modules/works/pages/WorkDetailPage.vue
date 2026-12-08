@@ -12,7 +12,7 @@ import type {MusicPreferences} from '../api/music-settings'
 import type {EditHint} from '../model/section-edit'
 import {useRouter} from 'vue-router'
 import { getSystemInfo } from '../../../shared/http/system'
-import { listAudio, listTasks, submitTask, audioReferenceAvailable, preflightGeneration, saveRevision, confirmRevision, retryTaskArchive, cancelTask, getRevision, getUsage, finalizeAudioVersion, finalizeAndPublishAudio, getFinalizationPublication, cancelFinalizationPublication, type FinalizationPublication, type Allowance, type Revision, type AudioAsset, type GenerationTask } from '../api/detail'
+import { listAudio, listTasks, submitTask, audioReferenceAvailable, preflightGeneration, saveRevision, confirmRevision, retryTaskArchive, cancelTask, getRevision, getUsage, renameFinalizedAudio, finalizeAudioVersion, finalizeAndPublishAudio, getFinalizationPublication, cancelFinalizationPublication, type FinalizationPublication, type Allowance, type Revision, type AudioAsset, type GenerationTask } from '../api/detail'
 import CreationSteps from '../../../shared/ui/CreationSteps.vue'
 import SongResult from '../components/SongResult.vue'
 import SongResultSkeleton from '../components/SongResultSkeleton.vue'
@@ -139,8 +139,19 @@ const playbackTitle = computed(() => songVersionTitle(songTitle.value, songVersi
 const sharedWorkTitle = computed(() => work.value?.title === songTitle.value ? songTitle.value : undefined)
 async function renameSong(title: string) {
   const current = work.value
-  if (!current || asset.value?.origin !== 'GENERATED' || asset.value.finalizedTitle) return
+  const target = asset.value
+  if (!current || !target || target.origin !== 'GENERATED') throw new Error('歌曲版本已变化，请刷新后重试。')
+  if (target.discoverTitleLocked || (visibleRelease.value?.onDiscover && visibleRelease.value.assetId === target.id))
+    throw new Error('发布到广场后无法更改歌名。')
   const turn = sequence
+  if (target.finalizedTitle) {
+    const saved = await renameFinalizedAudio(current.id, target.id, target.finalizedTitle, title)
+    if (turn === sequence && asset.value?.id === saved.id) {
+      asset.value = saved
+      if (finalizedAsset.value?.id === saved.id) finalizedAsset.value = saved
+    }
+    return
+  }
   const saved = await saveWork({
     recipient: current.recipient, occasion: current.occasion, story: current.story, message: current.message,
     style: current.style, title, vocalGender: current.vocalGender || 'AUTO',
@@ -237,6 +248,13 @@ const stageName = ref('')
 let publicationStateRequest = 0
 const resumePublication = computed(() => route.query.show === 'publication' || route.query.show === 'discover')
 const visibleRelease = computed(() => publicationState.value?.published ? publicationState.value.song : null)
+watch([visibleRelease, () => asset.value?.id], ([release]) => {
+  const current = asset.value
+  if (current && release?.onDiscover && release.assetId === current.id && !current.discoverTitleLocked) {
+    asset.value = { ...current, discoverTitleLocked: true }
+    if (finalizedAsset.value?.id === current.id) finalizedAsset.value = asset.value
+  }
+})
 const publicationMatches = computed(() => {
   const song = visibleRelease.value
   return song && song.assetId === asset.value?.id && song.title === songTitle.value.trim()
@@ -817,6 +835,7 @@ async function backToStory(){
           to: songVersionTitle(finalization.title, finalization.version),
         }) }}</p>
         <p>{{ t(finalizationContext.publication.summitWork ? '发布后，访客可在峰会现场作品区、广场和歌手主页试听。' : '发布后，访客可在广场和歌手主页试听。') }}</p>
+        <p>{{ t('发布到广场后无法更改歌名。') }}</p>
         <p v-if="finalizationContext.publication.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
         <p v-if="finalizationContext.coverReview==='PENDING'">{{ t('封面正在审核，通过后会自动发布到广场。') }}</p>
         <p v-else-if="finalizationContext.coverReview==='REJECTED'">{{ t('封面未通过审核。你可以先定稿，更换封面后再发布。') }}</p>
@@ -841,6 +860,7 @@ async function backToStory(){
       }) }}
     </p>
     <p>{{ t(publicationState?.summitWork ? '发布后，访客可在峰会现场作品区、广场和歌手主页试听。' : '发布后，访客可在广场和歌手主页试听。') }}</p>
+    <p>{{ t('发布到广场后无法更改歌名。') }}</p>
     <p v-if="publicationState?.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
     <form @submit.prevent="confirmPublication">
       <label v-if="!publicationState?.profileReady" class="publication-name">{{ t('艺名') }} <input v-model="stageName" required maxlength="30"></label>

@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../src/modules/works/api/detail', () => ({
   getPlaybackLyrics: api.lyrics, createSongShareVideo: api.create, getSongShareVideo: api.status,
-  songShareVideoFile: () => '/clip/file',
+  songShareVideoSource: () => '/same-origin-render-audio', songShareVideoFile: () => '/clip/file',
 }))
 vi.mock('../src/modules/works/model/browser-song-share-video', () => ({
   browserSongVideoType: () => 'video/mp4', recordBrowserSongVideo: api.record,
@@ -49,7 +49,7 @@ it('keeps the queued job for check-progress and previews without downloading the
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   wrapper = mount(ShareVideoComposer, { props })
-  await vi.advanceTimersByTimeAsync(28_000)
+  await vi.advanceTimersByTimeAsync(123_000)
   expect(wrapper.text()).toContain('服务端仍在处理')
   api.status.mockResolvedValue({ id: 'job', state: 'READY' })
   await wrapper.get('button:not(.primary)').trigger('click')
@@ -87,7 +87,7 @@ it('offers device rendering on a slow server and keeps its result after the serv
   expect(api.record).not.toHaveBeenCalled()
   await wrapper.get('button.primary').trigger('click')
   await settle()
-  expect(api.record).toHaveBeenCalledWith(props.card, '/audio', 0, expect.any(AbortSignal))
+  expect(api.record).toHaveBeenCalledWith(props.card, '/same-origin-render-audio', 0, expect.any(AbortSignal))
   reply({ id: 'job', state: 'READY' })
   await settle()
   expect(wrapper.get('video').attributes('src')).toBe('blob:local-video')

@@ -7,7 +7,7 @@ export function browserSongVideoType(): string | undefined {
 }
 
 async function loadAudio(context: AudioContext, url: string, signal: AbortSignal) {
-  const response = await fetch(url, { signal })
+  const response = await fetch(url, { signal, credentials: 'same-origin' })
   const limit = 128 * 1024 * 1024
   if (!response.ok || !response.body || Number(response.headers.get('Content-Length')) > limit) {
     await response.body?.cancel()
@@ -26,6 +26,8 @@ async function loadAudio(context: AudioContext, url: string, signal: AbortSignal
     }
     parts.push(value)
   }
+  const declared = Number(response.headers.get('Content-Length'))
+  if (declared > 0 && length !== declared) throw new Error('Song audio download incomplete')
   return context.decodeAudioData(await new Blob(parts).arrayBuffer())
 }
 

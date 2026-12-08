@@ -278,6 +278,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
    return obj(value)&&text(value.status)&&str(value.text)&&list(value.lines,v=>obj(v)&&str(v.text)&&num(v.start)&&num(v.end))&&typeof value.canSync==='boolean'
  if(/\/lyrics\/generate(?:-photo)?$/.test(path)&&method==='POST')return httpStatus===202?lyricReceipt(value):revision(value)
  if(/\/lyrics(?:\/[^/]+(?:\/confirm)?)?$/.test(path)||/\/lyrics\/generate$/.test(path))return method==='GET'&&path.endsWith('/lyrics')?list(value,revision):revision(value)
+ if(/\/audio\/[^/]+\/title$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&text(value.finalizedTitle)&&value.id===path.split('/').at(-2)
  if(/\/audio\/[^/]+\/note$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&str(value.note)&&num(value.noteVersion)&&value.id===path.split('/').at(-2)
  if(/^app\/works\/[^/]+\/audio\/finalize-publication(?:\/[^/]+)?$/.test(path))
   return ['GET','DELETE'].includes(method)&&obj(value)&&finalizationIntent(value.intent)
