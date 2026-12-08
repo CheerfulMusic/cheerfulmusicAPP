@@ -12,6 +12,7 @@ import WeChatQuoteDialog, { type WeChatPayment } from './WeChatQuoteDialog.vue'
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { canCapturePaypal, paypalReturn } from '../model/paypal-return'
 import { isPendingOrder, mergeOrderHistory, orderAmount, orderMatchesFilter, trustedCheckoutUrl, type Order, type Provider } from '../model/order-history'
+import { paypalOrderAction } from '../api/paypal-order-actions'
 import { usePaymentRefresh } from '../model/payment-refresh'
 
 const props = withDefaults(defineProps<{ preview?: boolean; mode?: 'balance' | 'orders' }>(), { preview: false })
@@ -199,7 +200,7 @@ async function retryPaypal(order: Order) {
   busy.value = true
   let limitReached = false
   try {
-    const result = await requestJson<Pick<Order, 'status'>>(`app/paypal/orders/${encodeURIComponent(order.orderId)}/capture`, 'POST', undefined, 30000)
+    const result = await paypalOrderAction(creatorId, order.orderId, 'capture')
     if (result.status === 'PAID' && currentCreatorId() === creatorId) announceCreditsChanged()
   } catch (failure) { limitReached = failure instanceof ApiError && failure.code === 'PAYPAL_AMOUNT_LIMIT' }
   finally { busy.value = false }
@@ -218,8 +219,7 @@ async function resumePaypal(order: Order) {
   if (!creatorId) return
   busy.value = true; error.value = ''; orderNotice.value = ''
   try {
-    const result = await requestJson<{orderId:string;status:'CHECKOUT'|'APPROVED'|'PAID'|'PENDING'|'CANCELLED';checkoutUrl?:string;paymentReviewRequired?:boolean}>(`app/paypal/orders/${encodeURIComponent(order.orderId)}/resume`, 'POST', undefined, 60000)
-    if (creatorId !== currentCreatorId() || result.orderId !== order.orderId) throw new Error('Identity or order changed')
+    const result = await paypalOrderAction(creatorId, order.orderId, 'resume')
     if (result.status === 'CHECKOUT' && result.checkoutUrl) { window.location.assign(trustedCheckoutUrl(result.checkoutUrl, 'paypal')); return }
     if (result.status === 'APPROVED') {
       const approved = [...readPendingOrders(localStorage, creatorId, 'paypal-approved'), order.orderId]
@@ -288,8 +288,7 @@ async function cancelPaypal(order: Order) {
   let failed = false
   let acknowledged = false
   try {
-    const result = await requestJson<Pick<Order, 'orderId'|'status'|'cancellationRequested'>>(`app/paypal/orders/${encodeURIComponent(order.orderId)}/close`, 'POST', undefined, 30000)
-    if (currentCreatorId() !== creatorId || result.orderId !== order.orderId) throw new Error('Identity or order changed')
+    const result = await paypalOrderAction(creatorId, order.orderId, 'close')
     acknowledged = result.cancellationRequested === true
     if (result.status === 'PAID') announceCreditsChanged()
   } catch { failed = true }

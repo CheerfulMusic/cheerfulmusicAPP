@@ -56,7 +56,7 @@ describe('server-confirmed legacy isolation in the actual recharge page',()=>{
   ] as const)('retains the old %s unresolved-order block when the isolation marker is %s',async(provider,marker)=>{
     channel=provider;legacyReadOnly=marker;const root=await mount()
     expect(root.querySelector<HTMLButtonElement>('button.pay-button')?.disabled).toBe(true)
-    expect(root.textContent).toContain('有订单需要核对')
+    expect(root.textContent).toContain(marker === 'true' ? '暂时无法确认订单状态' : '有订单需要核对')
     expect(calls.filter(call=>call.startsWith('POST '))).toEqual(['POST public/session'])
   })
   it('still checks a pending Stripe order and blocks it even if an unrelated legacy marker is present',async()=>{

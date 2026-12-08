@@ -157,7 +157,7 @@ describe('Stripe recharge and account with the real HTTP decoder', () => {
     historyUnavailable = path
     const root = await mount(RechargePage)
     expect(root.querySelector<HTMLButtonElement>('button.pay-button')?.disabled).toBe(true)
-    expect(root.textContent).toContain('有订单需要核对')
+    expect(root.textContent).toContain('暂时无法确认订单状态')
     expect(calls).not.toContain('POST app/stripe/orders')
   })
 

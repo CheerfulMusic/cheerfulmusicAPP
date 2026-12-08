@@ -13,6 +13,8 @@ import { logtoState, refreshLogtoState } from '../../../shared/identity/logto-st
 import { readPendingOrders, savePendingOrders } from '../model/payment-orders'
 import { preparePaypalCheckout, type PaypalCheckout, type PaypalSdkConfig } from '../api/paypal-sdk'
 import { isPendingOrder, orderAmount, trustedCheckoutUrl, type Order, type OrderStatus } from '../model/order-history'
+import { paypalOrderAction } from '../api/paypal-order-actions'
+import PaymentGuidanceDialog from '../components/PaymentGuidanceDialog.vue'
 import { paymentCurrencySymbol, preferredCurrency, selectableCreditPack, stripeMethods, stripeOrderRequest, type CreditPack, type PaymentCatalog, type PaymentCurrency, type StripeCatalog } from '../model/stripe-payment-methods'
 import { applePayGuidance, currentPaymentEnvironment, customMemberPack, exceedsCustomPaymentLimit, readRechargePreference, recommendedPayment, saveRechargePreference, type PaymentChoice } from '../model/recharge-experience'
 
@@ -49,6 +51,10 @@ let paypalSdkOwner = '', paypalAttemptOwner = '', paypalAttempt = 0
 const environment = ref(currentPaymentEnvironment())
 const loadedOwner = ref(''), recoveryMessage = ref('')
 const pendingStripeOrders = ref<Order[]>([])
+const otherPendingOrders = ref<Order[]>([])
+const guidance = ref<InstanceType<typeof PaymentGuidanceDialog>>()
+const approvedPayPalOrder = ref('')
+const recoveryOrders = computed(() => [...pendingStripeOrders.value, ...otherPendingOrders.value])
 let initializedOwner = '', manualMethod = false
 let refreshRun = 0
 const methods = computed(() => stripeMethods(stripeCatalog.value))
@@ -136,6 +142,7 @@ function selectPayment(choice: PaymentChoice, manual = true) {
   paymentChoice.value = choice
   currency.value = choice === 'paypal' ? 'USD' : preferredCurrency(methods.value.find(method => method.id === choice), currency.value)
   updateSelectedTier()
+  if (manual && blocked.value && !loading.value) openGuidance()
 }
 function selectCurrency(value: PaymentCurrency) {
   if (!busy.value && currencyOptions.value.some(option => option.currency === value && option.enabled)) {
@@ -197,6 +204,7 @@ async function refreshMembershipBalance() {
 }
 function applyInitialSelection(owner: string) {
   if (initializedOwner === owner) return
+  approvedPayPalOrder.value = ''
   if (initializedOwner) { manualMethod = false; selected.value = 300 }
   initializedOwner = owner
   if (manualMethod) return
@@ -229,7 +237,7 @@ function rememberOrder(owner: string, orderId: string, provider: 'stripe' | 'pay
 async function refresh() {
   const run=++refreshRun
   loading.value=true; error.value=''; blocked.value=false
-  pendingStripeOrders.value=[]; balance.value=null
+  pendingStripeOrders.value=[]; otherPendingOrders.value=[]; balance.value=null
   musicCost.value=null; lyricsRewriteCost.value=null; descriptionRewriteCost.value=null; downloadCost.value=null
   try {
     await ensureCreator(); await Promise.all([refreshAccountState().catch(() => undefined), refreshLogtoState().catch(() => undefined)])
@@ -300,6 +308,7 @@ async function refresh() {
       const stripePaid = returned?.status === 'PAID'
       let hasUnresolved = false, otherStripePaid = false
       const unresolvedStripe: Order[] = []
+      const unresolvedOther: Order[] = []
       if (returned && isPendingOrder(returned.status)) {
         unresolvedStripe.push({ ...returned, provider: 'stripe' })
         hasUnresolved = true
@@ -321,11 +330,15 @@ async function refresh() {
               if(current.status==='PAID') otherStripePaid=true
               else if(isPendingOrder(current.status)) { hasUnresolved=true; unresolvedStripe.push({...order,...current,provider:'stripe'}) }
             } catch { hasUnresolved=true; unresolvedStripe.push({...order,status:'UNKNOWN',provider:'stripe'}) }
-          } else hasUnresolved=true
+          } else {
+            hasUnresolved=true
+            unresolvedOther.push({...order, provider: i===0 ? 'paypal' : 'airwallex'})
+          }
         }
       }
       assertOwner(owner)
       pendingStripeOrders.value=unresolvedStripe
+      otherPendingOrders.value=unresolvedOther
       blocked.value=hasUnresolved
       if(stripePaid || otherStripePaid) announceCreditsChanged()
       // Credits and membership must be read after reconciliation, regardless of whether
@@ -333,7 +346,7 @@ async function refresh() {
       try{const fresh=await requestJson<{enabled:boolean;balance:number}>('app/credits');if(run!==refreshRun)return;assertOwner(owner);if(fresh.enabled)balance.value=fresh.balance}catch{assertOwner(owner)}
       if(run===refreshRun) await monthlyMembership.value?.refresh()
     }
-  } catch { if(run===refreshRun){blocked.value=true; pendingStripeOrders.value=[]; balance.value=null; quoteReadFailed.value={paypal:true,stripe:true}} }
+  } catch { if(run===refreshRun){blocked.value=true; pendingStripeOrders.value=[]; otherPendingOrders.value=[]; balance.value=null; quoteReadFailed.value={paypal:true,stripe:true}} }
   finally {
     if(run===refreshRun){
       loading.value=false
@@ -365,51 +378,85 @@ async function prepareSelectedPaypal() {
               if (result.status === 'CANCELLED') recoveryMessage.value=en.value?'This order was closed without a charge.':'订单已关闭，本次未扣款。'
             }
             catch (failure) {
+              if (currentCreatorId()!==owner) { if(loadedOwner.value===owner) blocked.value=true; return }
+              await refresh()
+              if (currentCreatorId()!==owner) return
               blocked.value=true
               error.value=failure instanceof ApiError && failure.code==='PAYPAL_AMOUNT_LIMIT'
-                ? (en.value?'PayPal declined this amount. Check or close this order in your account before changing the amount or payment method.':'PayPal 拒绝了本次金额。请先到账号页核对或关闭原订单，再调整金额或更换支付方式。')
-                : (en.value?'Payment is being checked. Visit your account before trying again.':'付款正在核对，请前往账号页查看，避免重复支付。')
+                ? (en.value?'PayPal declined this amount. Check or close this order before changing your selection.':'PayPal 拒绝了本次金额。请先核对或关闭原订单，再调整付款选择。')
+                : (en.value?'Payment is being checked. Please do not pay again.':'付款正在核对，请勿重复支付。')
+              if (blocked.value) guidance.value?.open()
             }
           },
           onCancel: async id => {
-            try { assertOwner(owner); await requestJson(`app/paypal/orders/${encodeURIComponent(id)}/close`,'POST',undefined,30000); assertOwner(owner); await refresh() }
-            catch { blocked.value=true; error.value=en.value?'The order needs checking. Visit your account before trying again.':'订单仍待核对，请先前往账号页查看。' }
+            try {
+              await paypalOrderAction(owner, id, 'close')
+              await refresh()
+              if (currentCreatorId()===owner && blocked.value) openGuidance()
+            } catch { if (currentCreatorId()===owner) { blocked.value=true; openGuidance() } }
           },
-          onError: () => { blocked.value=true; error.value=en.value?'The payment status needs checking. Visit your account.':'支付状态需要核对，请前往账号页查看。' },
+          onError: () => { if (currentCreatorId()===owner) { blocked.value=true; openGuidance() } },
     })
     if(attempt===paypalAttempt && currentCreatorId()===owner) { sdk.value=checkout; paypalSdkOwner=owner }
   } catch { if(attempt===paypalAttempt) sdk.value=null }
   finally { if(attempt===paypalAttempt) paypalPreparing.value=false }
 }
 watch(paymentChoice, choice => { if(choice==='paypal' && !loading.value) void prepareSelectedPaypal() })
-async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check') {
+function openGuidance() {
+  recoveryMessage.value=''
+  error.value=''
+  guidance.value?.open()
+}
+function recoverable(order: Order) {
+  return order.status==='PENDING' && order.provider!=='airwallex' && !order.legacyReadOnly && !order.cancellationRequested
+}
+function recoveryMethod(order: Order) {
+  return order.provider==='airwallex' ? 'Airwallex' : methodName(order.provider==='paypal' ? 'paypal' : order.paymentMethod ?? 'card')
+}
+async function recheckOrders() {
+  const owner = loadedOwner.value
+  await refresh()
+  if (owner && loadedOwner.value===owner && currentCreatorId()===owner && !blocked.value) guidance.value?.close()
+}
+async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check' | 'capture') {
   if (busy.value || loading.value) return
   const owner=currentCreatorId()
   if (!owner || owner!==loadedOwner.value) { blocked.value=true; pendingStripeOrders.value=[]; balance.value=null; error.value=en.value?'Your account changed. Refresh order status to continue.':'账号已变更，请刷新订单状态后继续。'; return }
   busy.value=true; error.value=''; recoveryMessage.value=''
   try {
+    if (order.provider==='airwallex') { await recheckOrders(); return }
+    if (action!=='check' && !recoverable(order)) return
+    if (action==='capture' && (order.provider!=='paypal' || approvedPayPalOrder.value!==order.orderId || order.paymentReviewRequired)) return
     const path=`app/stripe/orders/${encodeURIComponent(order.orderId)}`
-    const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
+    const stripeResult = order.provider==='stripe'
+      ? await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(action==='check'?path:`${path}/${action}`,action==='check'?'GET':'POST',undefined,30000)
+      : undefined
+    const result = stripeResult ?? await paypalOrderAction(owner,order.orderId,action==='cancel'?'close':action)
     assertOwner(owner)
     if (result.orderId!==order.orderId) throw new Error('Payment order changed')
     const terminal=result.status==='PAID' || result.status==='CANCELLED' || result.status==='FAILED'
-    if (action==='resume' && (result.wechatQrData || result.wechatH5Url) && !terminal) {
-      if (result.wechatH5Url) rememberOrder(owner, order.orderId, 'stripe')
-      await wechatDialog.value?.showPayment(result)
+    if (action==='resume' && (stripeResult?.wechatQrData || stripeResult?.wechatH5Url) && !terminal) {
+      if (stripeResult.wechatH5Url) rememberOrder(owner, order.orderId, 'stripe')
+      guidance.value?.close()
+      await wechatDialog.value?.showPayment(stripeResult)
       return
     }
     if (action==='resume' && result.checkoutUrl && !terminal) {
-      const url=trustedCheckoutUrl(result.checkoutUrl,'stripe')
-      rememberOrder(owner,order.orderId,'stripe')
+      const url=trustedCheckoutUrl(result.checkoutUrl,order.provider)
+      rememberOrder(owner,order.orderId,order.provider)
       window.location.assign(url)
       return
     }
-    if (action==='resume' && result.status && isPendingOrder(result.status)) {
-      recoveryMessage.value=en.value?'We are still checking the original order. Please do not pay again.':'原订单仍在核对中，请勿重复付款。'
+    if (order.provider==='paypal' && result.status==='APPROVED') {
+      approvedPayPalOrder.value=order.orderId
+      rememberOrder(owner,order.orderId,'paypal-approved')
+      recoveryMessage.value=en.value?'PayPal has authorized this order. Confirm to complete the original payment.':'PayPal 已授权这笔订单，请确认完成原付款。'
       return
     }
     if (terminal) {
-      rememberOrder(owner,order.orderId,'stripe',true)
+      rememberOrder(owner,order.orderId,order.provider,true)
+      if (order.provider==='paypal') rememberOrder(owner,order.orderId,'paypal-approved',true)
+      approvedPayPalOrder.value=''
       if (result.status==='PAID') announceCreditsChanged()
     }
     await refresh()
@@ -420,12 +467,15 @@ async function recoverOrder(order: Order, action: 'resume' | 'cancel' | 'check')
       ? (en.value?'Payment confirmed. Check your current credit balance above.':'已确认付款，可查看上方当前积分余额。')
       : result.status==='CANCELLED'
         ? (en.value?'This unpaid order is closed. Review your selection below.':'此未付款订单已关闭，套餐选择已保留，请核对后继续。')
-        : (en.value?'Order status refreshed.':'订单状态已刷新。')
+        : (en.value?'The original order is still being checked. Please do not pay again.':'原订单仍在核对中，请勿重复付款。')
+    if (result.status==='CANCELLED' && !blocked.value) guidance.value?.close()
   } catch { blocked.value=true; error.value=en.value?'The order still needs checking. Refresh its status before paying again.':'订单仍需核对，请刷新状态后再继续付款。' }
   finally { busy.value=false }
 }
 async function checkout() {
-  if(loading.value || busy.value || (provider.value==='paypal' && paypalPreparing.value) || !available.value || !purchase.value || blocked.value || !signedIn.value) return
+  if(loading.value || busy.value || !signedIn.value) return
+  if(blocked.value) { openGuidance(); return }
+  if((provider.value==='paypal' && paypalPreparing.value) || !available.value || !purchase.value) return
   if(paymentChoice.value==='wechat_pay' && memberPackMode.value) {
     await wechatDialog.value?.open({kind:'TOPUP',packageId:purchase.value.id,periodRef:topupPeriod.value?.reference})
     return
@@ -471,10 +521,13 @@ async function checkout() {
       error.value=en.value?'PayPal declined this amount. Choose a lower amount or another payment method.':'金额超过 PayPal 本次交易限额，请调低金额或更换支付方式。'
     } else if (memberPackMode.value && failure instanceof ApiError && [403,409].includes(failure.status)) {
       await refresh()
-      error.value=en.value?'Membership and orders refreshed. Review the current period before checking out again.':'已刷新会员周期和订单。请核对当前到期时间及待支付订单后再购买。'
+      if (blocked.value) openGuidance()
+      else error.value=en.value?'Membership and orders refreshed. Review the current period before checking out again.':'已刷新会员周期和订单。请核对当前到期时间及待支付订单后再购买。'
     } else {
+      await refresh()
       blocked.value=true
-      error.value=en.value?'We could not confirm the order. Check your account before trying again.':'订单状态暂时无法确认，请先到账号页核对，避免重复付款。'
+      openGuidance()
+      error.value=en.value?'We could not confirm the order. Check its status to avoid paying twice.':'订单状态暂时无法确认，请先核对，避免重复付款。'
     }
   }
   finally { busy.value=false }
@@ -490,6 +543,26 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 <template>
   <div class="recharge">
     <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
+    <PaymentGuidanceDialog ref="guidance" :busy="busy || loading"
+      :title="en ? 'Check your payment before continuing' : '请先核对付款状态'" :close-label="en ? 'Back' : '返回'">
+      <p v-if="error || recoveryMessage" role="status">{{ error || recoveryMessage }}</p>
+      <p v-if="blocked && !recoveryOrders.length && !loading">{{ en ? 'We could not confirm your order status. Check again before paying.' : '暂时无法确认订单状态，请重新查询后再付款。' }}</p>
+      <p v-if="blocked && purchase">{{ en ? 'Your current selection' : '你当前选择' }} · {{ methodName(paymentChoice) }} · {{ purchase.credits }} {{ en ? 'credits' : '积分' }}</p>
+      <template v-for="order in recoveryOrders" :key="`${order.provider}:${order.orderId}`">
+        <p>{{ recoveryMethod(order) }} · {{ orderAmount(order) }}<template v-if="order.credits"> · {{ order.creditsExact ?? order.credits }} {{ en ? 'credits' : '积分' }}</template><br>
+          {{ recoverable(order) && !order.paymentReviewRequired ? (en ? 'Awaiting payment' : '待付款') : (en ? 'Awaiting verification' : '待核对') }} · {{ order.orderId }}
+        </p>
+        <button v-if="recoverable(order) && !order.paymentReviewRequired" type="button" class="primary" :disabled="busy || loading"
+          @click="recoverOrder(order, approvedPayPalOrder === order.orderId && order.provider === 'paypal' ? 'capture' : 'resume')">
+          {{ approvedPayPalOrder === order.orderId && order.provider === 'paypal' ? (en ? 'Confirm PayPal payment' : '确认原 PayPal 付款') : (en ? 'Continue original payment' : '继续原订单付款') }}
+        </button>
+        <button v-if="recoverable(order)" type="button" :disabled="busy || loading" @click="recoverOrder(order, 'cancel')">
+          {{ en ? 'Close this order and keep my selection' : '关闭原单，保留当前选择' }}
+        </button>
+        <button v-else type="button" :disabled="busy || loading" @click="recoverOrder(order, 'check')">{{ en ? 'Check this order' : '核对这笔订单' }}</button>
+      </template>
+      <button v-if="blocked && !recoveryOrders.length" type="button" class="primary" :disabled="busy || loading" @click="recheckOrders">{{ en ? 'Check again' : '重新查询' }}</button>
+    </PaymentGuidanceDialog>
     <p v-if="wechatReturnNotice" class="recovery-message" role="status">{{ wechatReturnNotice }}</p>
     <div class="recharge-account">
       <div class="creator-identity">
@@ -583,7 +656,7 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
               <p v-if="exceedsPaymentLimit" role="status">{{ en ? 'This amount exceeds the payment method limit. Choose another method.' : '金额超过当前支付方式的限额，请更换付款方式。' }}</p>
             </div>
             <div v-else class="plans" :class="{ 'plans-four': miniAvailable || memberPackMode }">
-              <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits">
+              <button v-for="tier in tiers" :key="tier.credits" type="button" class="plan" :class="{selected:selected===tier.credits}" :aria-pressed="selected===tier.credits" :disabled="busy||!tier.real||!!acceptancePack" @click="selected=tier.credits; if (blocked && !loading) openGuidance()">
                 <span v-if="tier.credits === 300" class="badge">{{ en?'POPULAR':'热门选择' }}</span><span class="plan-name">{{ en ? tier.en : tier.zh }}</span><strong>{{ tier.credits }} <small>{{ en?'credits':'积分' }}</small></strong>
                 <span class="plan-price">{{ tier.amount===null?'—':(memberPackMode?'$':symbol)+tier.amount.toFixed(2) }}</span><span v-if="tier.amount===null" class="quote-unavailable">{{ en?'No server quote':'暂无服务端报价' }}</span><span v-if="songCount(tier.credits) !== null" class="plan-info">{{ en?`About ${songCount(tier.credits)} song generations`:`约可生成 ${songCount(tier.credits)} 次歌曲` }}</span><span class="radio" aria-hidden="true"></span>
               </button>
@@ -620,8 +693,9 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
           <p v-if="recoveryMessage" class="recovery-message" role="status">{{ recoveryMessage }}</p>
           <button v-if="props.embedded && available && !signedIn" type="button" class="pay-button" @click="emit('login')">{{ en?'Sign in to continue':'登录后继续' }}</button>
           <RouterLink v-else-if="available && !signedIn" class="pay-button" to="/account">{{ en?'Sign in to continue':'登录后继续' }}</RouterLink>
-          <button v-else type="button" class="pay-button" :disabled="!available || !purchase || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?methodStatusLabel(paymentChoice):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Pay by card':'使用银行卡支付') }}</button>
-          <p v-if="blocked" class="warning">{{ en?'An order needs checking. Resolve it before purchasing again.':'有订单需要核对，处理完成后可继续付款。' }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
+          <button v-else v-show="!blocked" type="button" class="pay-button" :disabled="!available || !purchase || loading || busy || blocked || provider==='paypal'&&paypalPreparing" @click="checkout">{{ busy||loading?(en?'Checking payment…':'正在核对支付…'):provider==='paypal'&&paypalPreparing?(en?'Preparing PayPal…':'正在准备 PayPal…'):!available?methodStatusLabel(paymentChoice):paymentChoice==='paypal'?(en?'Continue with PayPal':'使用 PayPal 支付'):paymentChoice==='apple_pay'?(en?'Continue to Apple Pay checkout':'前往 Apple Pay 收银台'):paymentChoice==='wechat_pay'?(en?'Continue with WeChat Pay':'使用微信支付'):(en?'Pay by card':'使用银行卡支付') }}</button>
+          <button v-if="signedIn && blocked" type="button" class="resolve-payment" :disabled="busy || loading" @click="openGuidance">{{ en?'Resolve payment and continue':'处理付款后继续' }}</button>
+          <p v-if="blocked" class="warning">{{ recoveryOrders.length ? (en?'An order needs checking before you can pay again.':'有订单需要核对，处理完成后可继续付款。') : (en?'Order status could not be confirmed.':'暂时无法确认订单状态。') }} <button type="button" class="refresh-payment" :disabled="busy||loading" @click="refresh">{{ en?'Refresh order status':'刷新订单状态' }}</button> <button v-if="props.embedded" type="button" class="order-entry" @click="emit('orders')">{{ en?'View pending orders':'查看待处理订单' }}</button><RouterLink v-else class="order-entry" to="/account/orders">{{ en?'View pending orders':'查看待处理订单' }}</RouterLink></p>
           <p v-if="error" class="warning" role="alert">{{ error }}</p>
         </aside>
       </div>
@@ -731,8 +805,8 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
 .summary-total { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: baseline; gap: 8px; border-top: 1px solid #eee2dc; margin-top: 14px; padding-top: 18px; font-size: 13px; }
 .summary-total strong { color: #e75841; font-size: 27px; }
 .explain { font-size: 12px; color: #8d7b70; line-height: 1.8; }
-.pay-button { display: block; width: 100%; text-align: center; border: 0; border-radius: 24px; background: #ef5747; color: #fff; font-weight: 700; padding: 13px 16px; margin: 20px 0 10px; text-decoration: none; cursor: pointer; }
-.pay-button:disabled { background: #d8ccc6; color: #675950; cursor: not-allowed; }
+.pay-button, .resolve-payment { display: block; width: 100%; text-align: center; border: 0; border-radius: 24px; background: #ef5747; color: #fff; font-weight: 700; padding: 13px 16px; margin: 20px 0 10px; text-decoration: none; cursor: pointer; }
+.pay-button:disabled, .resolve-payment:disabled { background: #d8ccc6; color: #675950; cursor: not-allowed; }
 .warning { font-size: 12px; color: #a34d34; }
 .warning a { color: #bf4b37; }
 .recharge-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 15px; max-width: none; margin-top: 22px; padding: 18px 2px 0; border-top: 1px solid #eee6e3; }

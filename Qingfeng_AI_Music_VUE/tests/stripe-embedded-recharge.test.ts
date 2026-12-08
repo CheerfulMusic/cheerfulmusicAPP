@@ -37,6 +37,10 @@ beforeEach(() => {
     if (path in histories && method === 'GET') return reply({ orders: pendingProvider === histories[path as keyof typeof histories]
       ? [{ orderId, status: 'PENDING', credits: 300, createdAt: '2026-11-12T00:00:00Z' }] : [] })
     if (path === `app/stripe/orders/${orderId}` && method === 'GET') return reply({ orderId, status: 'PENDING', credits: 300 })
+    if (path === `app/paypal/orders/${orderId}/close` && method === 'POST') {
+      pendingProvider = null
+      return reply({ orderId, status: 'CANCELLED', credits: 300 })
+    }
     throw new Error(`Unexpected embedded checkout request: ${method} ${path}`)
   }))
 })
@@ -51,6 +55,23 @@ async function mount(embedded: boolean) {
 }
 
 describe('real Stripe recharge inside the Agent native dialog contract', () => {
+  it('closes a PayPal order from the in-app guidance and keeps the selected credit pack', async () => {
+    pendingProvider = 'paypal'
+    const { root, orders } = await mount(true)
+    root.querySelector<HTMLButtonElement>('.resolve-payment')!.click()
+    await drain()
+    const panel = document.querySelector<HTMLElement>('[data-testid="payment-guidance"]')!
+    expect(panel.tagName).toBe('SECTION')
+    expect(panel.textContent).toContain('PayPal')
+    expect(panel.textContent).toContain('300 积分')
+    const close = [...panel.querySelectorAll('button')].find(button => button.textContent?.includes('关闭原单'))!
+    close.click(); close.click(); await drain()
+    expect(document.querySelector('[data-testid="payment-guidance"]')).toBeNull()
+    expect(orders).not.toHaveBeenCalled()
+    expect(root.querySelector<HTMLButtonElement>('button.pay-button')?.disabled).toBe(false)
+    expect(calls.filter(call => call.startsWith('POST '))).toEqual(['POST public/session', `POST app/paypal/orders/${orderId}/close`])
+  })
+
   it('emits embedded login rather than navigating away or creating a payment', async () => {
     ;(accountState as unknown as { value: { authenticated: boolean } }).value.authenticated = false
     const { root, login, orders } = await mount(true)
