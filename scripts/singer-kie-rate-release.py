@@ -8,6 +8,7 @@ import re
 from threading import Lock
 import time
 import zipfile
+import release_gate as gate
 
 spec=importlib.util.spec_from_file_location('kie_v89_transport',Path(__file__).with_name('singer-rolling-v89.py'))
 transport=importlib.util.module_from_spec(spec)
@@ -31,7 +32,7 @@ def migrations(path,commit):
         need(jar.read('BOOT-INF/classes/release-commit.txt').decode().strip()==commit,'Worker artifact source differs')
         library,=[n for n in jar.namelist() if n.startswith('BOOT-INF/lib/qf-infrastructure-') and n.endswith('.jar')]
         with zipfile.ZipFile(io.BytesIO(jar.read(library))) as infra:
-            return {n:infra.read(n) for n in infra.namelist() if re.fullmatch(r'db/migration/[^/]+\.sql',n)}
+            return {n:gate.normalized_migration_sha(infra.read(n)) for n in infra.namelist() if re.fullmatch(r'db/migration/[^/]+\.sql',n)}
 
 class Release(transport.Release):
     def __init__(self,path,sha):
@@ -63,7 +64,7 @@ class Release(transport.Release):
         changed=set(self.git('diff','--name-only',BASE,self.commit).splitlines())
         need(changed==CHANGES and sorted(changed)==sorted(p['reviewedChanges']),'Candidate scope differs')
         need(self.verification(),'Release evidence incomplete')
-        for source in (Path(__file__).resolve(),Path(transport.__file__).resolve(),Path(transport.mutex.__file__).resolve()):
+        for source in (Path(__file__).resolve(),Path(transport.__file__).resolve(),Path(transport.mutex.__file__).resolve(),Path(gate.__file__).resolve()):
             need(self.git('hash-object','--no-filters',str(source))==self.git('rev-parse',self.operator+':scripts/'+source.name),
                  'Tracked operator differs')
         before=migrations(checked(p['previousWorkerJar']),BASE)
