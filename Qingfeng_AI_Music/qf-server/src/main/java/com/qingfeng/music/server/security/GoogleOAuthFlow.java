@@ -155,7 +155,7 @@ public final class GoogleOAuthFlow {
     public LogtoAccountRouter.GoogleLinkProof googleLink(HttpServletRequest request,String email,String consumeState) {
         String token=CreatorSessionFilter.token(request);
         if(token==null)return null;
-        var state=googleLinkState(email);
+        var state=canary==null?shared:canary.active()?canary.state():null;
         if(state==null)return null;
         var claim=state.take(linkBinding(token));
         byte[] payload=claim.original();
@@ -164,8 +164,8 @@ public final class GoogleOAuthFlow {
             if(payload==null)return null;
             var proof=JSON.readValue(payload,LogtoAccountRouter.GoogleLinkProof.class);
             expiresAt=proof.createdAt()+LINK_TTL_MS;
-            if(expiresAt<=System.currentTimeMillis()
-                || !proof.locator().equals(LogtoAccountRouter.Locator.of("email",email)))return null;
+            if(expiresAt<=System.currentTimeMillis() || googleLinkState(proof.locator().value())!=state
+                || (email!=null && !proof.locator().equals(LogtoAccountRouter.Locator.of("email",email))))return null;
             if(consumeState!=null){
                 if(!consumeState.equals(proof.flow().state()))return null;
                 payload=null;

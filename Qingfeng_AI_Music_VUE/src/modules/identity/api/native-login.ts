@@ -34,6 +34,7 @@ export const signInWithEmail = (email: string, password: string) =>
   signIn('password/sign-in', { email, password })
 export const signInWithEmailCode = (email: string, code: string) =>
   signIn('email/sign-in', { email, code })
+export const readPendingGoogleLink = () => requestJson<{ email: string }>('public/auth/native/google/link')
 export const linkGoogleWithEmailCode = (email: string, code: string) =>
   signIn('google/link', { email, code })
 export const registerWithEmail = (email: string, password: string, code: string) =>

@@ -148,6 +148,9 @@ class GoogleOAuthSecurityIntegrationTest {
             {"email":"user@example.test","code":"000000"}
             """;
         assertEquals(403,send(browser.http(),"POST",finishPath,verifyCode,null).statusCode());
+        var pendingEmail=send(browser.http(),"GET",finishPath,null,null);
+        assertEquals(409,pendingEmail.statusCode());
+        assertFalse(pendingEmail.body().contains("user@example.test"));
         assertEquals(409,send(browser.http(),"POST",sendPath,requestCode,browser.csrf()).statusCode());
         assertEquals(409,send(browser.http(),"POST",finishPath,verifyCode,browser.csrf()).statusCode());
         assertEquals(browser.creator(),identity.resolve(cookie(browser)).orElseThrow());
@@ -220,7 +223,9 @@ class GoogleOAuthSecurityIntegrationTest {
         own.setCookies(new jakarta.servlet.http.Cookie("QF_SESSION",cookie(browser)));
         var other=new org.springframework.mock.web.MockHttpServletRequest();
         other.setCookies(new jakarta.servlet.http.Cookie("QF_SESSION",cookie(browser())));
-        assertNull(flow.googleLink(other,"user@example.test",null));
+        assertNull(flow.googleLink(other,null,null));
+        assertNull(flow.googleLink(own,"another@example.test",null));
+        assertEquals("user@example.test",flow.googleLink(own,null,null).locator().value());
         assertNull(flow.googleLink(own,"user@example.test","wrong-state"));
         assertEquals(proof,flow.googleLink(own,"user@example.test",null));
         assertEquals(proof,flow.googleLink(own,"user@example.test","native-state"));
