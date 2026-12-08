@@ -126,6 +126,18 @@ class GoogleOAuthSecurityIntegrationTest {
         assertEquals(401,send(HttpClient.newHttpClient(),"GET","/api/app/works",null,null).statusCode());
         var html=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/app/works")).header("Accept","text/html").build();assertEquals(401,HttpClient.newHttpClient().send(html,HttpResponse.BodyHandlers.ofString()).statusCode());
     }
+    @Test @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.google.fixture.routed",matches="true")
+    void fullRoutingUsesTheSharedStoreOnlyForAnExplicitBindingContact() {
+        var configured=new ProviderConfiguration().googleTestFlow(identity);
+        var shared=org.mockito.Mockito.mock(SharedLoginState.class);
+        var enrollment=org.mockito.Mockito.mock(NewRegistrationRollout.class);
+        configured.useSharedState(shared);
+        configured.useRegistrationRollout(enrollment);
+        org.mockito.Mockito.when(LOCAL_ROUTER.explicitlyAllowsGoogleLink(enrollment,"user@example.test")).thenReturn(true);
+        assertSame(shared,configured.googleLinkState("user@example.test"));
+        assertNull(configured.googleLinkState("another@example.test"));
+    }
+
     @Test void googleLinkNeedsCsrfAndBothProofsInTheCurrentBrowser()throws Exception {
         var browser=browser();
         String sendPath="/api/public/auth/native/code", finishPath="/api/public/auth/native/google/link";

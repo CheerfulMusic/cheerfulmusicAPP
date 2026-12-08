@@ -49,7 +49,7 @@ class GoogleExistingAccountLinkTest {
         var bridge=mock(LogtoSubjectBridge.class);
         when(bridge.compatibleWithRouting(CLOUD,LOCAL)).thenReturn(true);
         router=new LogtoAccountRouter(CLOUD,LOCAL,cloud,local,db,new TransactionTemplate(new DataSourceTransactionManager(source)),
-            identities,bridge,client,Base64.getEncoder().encodeToString(key),false,false,"",null);
+            identities,bridge,client,Base64.getEncoder().encodeToString(key),false,true,"",null,hash->"percent-revision");
         var shared=mock(SharedLoginState.class);
         when(shared.take(anyString())).thenReturn(mock(SharedLoginState.Claim.class));
         router.useSharedGoogleLinks(shared);
@@ -101,6 +101,35 @@ class GoogleExistingAccountLinkTest {
         verify(client).stageGoogleLink(flow,"google-verification");
         verify(client,never()).switchToRegister(any());
         verify(identities).signInRouted(SESSION,BROWSER,LOCAL,NATIVE,EMAIL,null,null,false,false);
+    }
+
+    @Test void emailPercentageCannotAdmitAnUnlistedNewGoogleAccount() {
+        var fresh=LogtoAccountRouter.Locator.of("email","fresh@example.test");
+        when(cloud.lookup(fresh,false)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
+        when(local.lookup(fresh)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
+        router.useGoogleRegistrationRollout(mock(NewRegistrationRollout.class));
+        var choice=router.resolve(fresh);
+        assertTrue(choice.newAccount());
+        assertDoesNotThrow(()->router.confirmNew(fresh,choice));
+        var denied=assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,BROWSER,GOOGLE,
+            fresh.value(),"proof","google-connector"));
+        assertEquals("LOGIN_REGISTRATION_CLOSED",denied.code());
+        verify(client,never()).beginGoogle(anyString());
+        assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true));
+    }
+
+    @Test void withdrawingGoogleAllowlistAfterProviderLoginCannotCreateAnAccount() {
+        var fresh=LogtoAccountRouter.Locator.of("email","fresh@example.test");
+        when(cloud.lookup(fresh,false)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
+        when(local.lookup(fresh)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
+        var enrollment=mock(NewRegistrationRollout.class);
+        when(enrollment.explicitlyAllowedRevision(anyString())).thenReturn("canary-revision","canary-revision",null);
+        router.useGoogleRegistrationRollout(enrollment);
+        var denied=assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,BROWSER,GOOGLE,
+            fresh.value(),"proof","google-connector"));
+        assertEquals("LOGIN_REGISTRATION_CLOSED",denied.code());
+        verify(client).identify(flow,"google-verification");
+        verify(client,never()).complete(any());
     }
 
     private IdentityApi.Session signIn(boolean link) {
