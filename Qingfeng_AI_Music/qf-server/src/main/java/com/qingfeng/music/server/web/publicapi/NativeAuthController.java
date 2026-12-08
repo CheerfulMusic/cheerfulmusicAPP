@@ -286,7 +286,16 @@ public class NativeAuthController {
 
     private ResponseEntity<Map<String,Object>> finish(HttpServletRequest request,HttpServletResponse response,Slot slot,
             LogtoNativeClient client,LogtoNativeClient.Interaction flow,String channel,String value,LogtoAccountRouter.Choice route){
-        String creator=boundCreator(request);var verified=client.complete(flow);
+        String creator=boundCreator(request);
+        LogtoNativeClient.VerifiedUser verified;
+        try {
+            if(route!=null && route.newAccount())slot.ensureOwned();
+            verified=route==null?client.complete(flow)
+                :slot.router.submit(LogtoAccountRouter.Locator.of(channel,value),route,()->client.complete(flow));
+        } catch(DomainException error) {
+            if("LOGIN_REGISTRATION_CLOSED".equals(error.code()))slot.pending.attempts--;
+            throw routeFailure(error);
+        }
         // The verified token/userinfo must prove the exact identifier entered in this browser flow.
         if("email".equals(channel)?verified.email()==null||!value.equalsIgnoreCase(verified.email()):verified.phone()==null||!value.equals("+"+verified.phone().replaceFirst("^\\+","")))throw new Failure(401,"LOGIN_INVALID_CREDENTIALS","身份验证未通过，请重试");
         IdentityApi.Session signed;
@@ -397,7 +406,7 @@ public class NativeAuthController {
         if(pending.route!=null)try{
             slot.router.confirmNew(LogtoAccountRouter.Locator.of(pending.channel,pending.value),pending.route);
         }catch(DomainException error){
-            if("LOGIN_DIRECTORY_BUSY".equals(error.code()))pending.attempts--;
+            if(Set.of("LOGIN_DIRECTORY_BUSY","LOGIN_REGISTRATION_CLOSED").contains(error.code()))pending.attempts--;
             throw routeFailure(error);
         }
     }
@@ -408,6 +417,7 @@ public class NativeAuthController {
             return busy;
         }
         if("LOGIN_UNAVAILABLE".equals(error.code()))return unavailable();
+        if("LOGIN_REGISTRATION_CLOSED".equals(error.code()))return new Failure(503,error.code(),error.getMessage());
         if("LOGIN_ACCOUNT_REVIEW".equals(error.code()))return new Failure(409,error.code(),error.getMessage());
         return new Failure(409,"LOGIN_ACCOUNT_CONFLICT","当前账号无法合并，请退出后重新登录");
     }

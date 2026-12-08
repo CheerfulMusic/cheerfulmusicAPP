@@ -59,6 +59,7 @@ class NativeAuthenticationIntegrationTest {
     private static volatile long venueZero;
     private static volatile String unavailableVenueContact="";
     private static volatile String busyVenueContact;
+    private static volatile boolean venueRegistrationOpen=true;
     private record VenueMigration(String cloudHash,String localHash,String owner) {}
     private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
@@ -209,7 +210,8 @@ class NativeAuthenticationIntegrationTest {
                 recoveryPin=local+" "+locator+" "+LogtoAccountRouter.subjectHash(local,subject(RECOVERY_EMAIL));
             }
             return new LogtoAccountRouter(issuer(),local,cloud,contact->directoryLookup(contact,VENUE_LOCAL_USERS),db,tx,identities,bridge,clientFor(local),
-                Base64.getEncoder().encodeToString(new byte[32]),true,true,recoveryPin,canary.getIfAvailable());
+                Base64.getEncoder().encodeToString(new byte[32]),true,true,recoveryPin,canary.getIfAvailable(),
+                hash->venueRegistrationOpen);
         }
         private static LogtoAccountRouter.Lookup directoryLookup(LogtoAccountRouter.Locator contact,Set<String> users){
             try{Thread.sleep(50);}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return LogtoAccountRouter.Lookup.unknown();}
@@ -602,6 +604,59 @@ class NativeAuthenticationIntegrationTest {
             Map.of("email",address,"code","123456"),null);
         assertEquals(409,replay.statusCode());
         assertEquals(19,credits.balance(browser.creator),"A repeated verification cannot grant credits again");
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void pausingNewRegistrationPreservesBothExistingProvidersAndAllowsSafeResume()throws Exception {
+        var client=HttpClient.newHttpClient();
+        String local="rollout-local-returning@example.test";
+        String cloud="rollout-cloud-returning@example.test";
+        String waiting="rollout-in-flight@example.test";
+        USERS.add(cloud);
+
+        var localSignUp=venueBrowser(client,local);
+        venueCode(client,localSignUp,200);
+        venueCheck(client,localSignUp,local,localSignUp.creator,19);
+        var pending=venueBrowser(client,waiting);
+        venueCode(client,pending,200);
+
+        venueRegistrationOpen=false;
+        try {
+            var returning=venueBrowser(client,local);
+            venueCode(client,returning,200);
+            venueCheck(client,returning,local,localSignUp.creator,19);
+            var cloudBrowser=venueBrowser(client,cloud);
+            venueCode(client,cloudBrowser,200);
+            venueCheck(client,cloudBrowser,cloud,cloudBrowser.creator,0);
+            assertTrue(USERS.contains(cloud));
+            assertFalse(VENUE_LOCAL_USERS.contains(cloud));
+
+            String startedDuringPause="rollout-started-during-pause@example.test";
+            var newBrowser=venueBrowser(client,startedDuringPause);
+            venueCode(client,newBrowser,200);
+            var blocked=capacitySend(client,newBrowser,"POST","/api/public/auth/native/email/sign-in",
+                Map.of("email",startedDuringPause,"code","123456"),null);
+            venueHttp("paused after verifying contact",blocked,503);
+            assertEquals("LOGIN_REGISTRATION_CLOSED",JSON.readTree(blocked.body()).path("code").asText());
+            assertFalse(VENUE_LOCAL_USERS.contains(startedDuringPause));
+
+            for(int i=0;i<6;i++) {
+                var denied=capacitySend(client,pending,"POST","/api/public/auth/native/email/sign-in",
+                    Map.of("email",waiting,"code","123456"),null);
+                venueHttp("pause after sending",denied,503);
+                assertEquals("LOGIN_REGISTRATION_CLOSED",JSON.readTree(denied.body()).path("code").asText());
+            }
+            assertFalse(VENUE_LOCAL_USERS.contains(waiting));
+            assertEquals(0,credits.balance(pending.creator));
+        } finally {
+            venueRegistrationOpen=true;
+        }
+        venueCheck(client,pending,waiting,pending.creator,19);
+        var replay=capacitySend(client,pending,"POST","/api/public/auth/native/email/sign-in",
+            Map.of("email",waiting,"code","123456"),null);
+        assertEquals(409,replay.statusCode());
+        assertEquals(19,credits.balance(pending.creator));
     }
 
     @Test

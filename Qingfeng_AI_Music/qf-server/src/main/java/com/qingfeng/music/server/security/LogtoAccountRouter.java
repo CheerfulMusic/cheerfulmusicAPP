@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -17,6 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /** Resolve by contact, authenticate by issuer and subject, then bind to the existing business identity. */
 public final class LogtoAccountRouter {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger(LogtoAccountRouter.class);
     public enum Kind { CLOUD, LOCAL, NEW, RECOVERY, MIGRATION, UNKNOWN, REVIEW, BUSY }
     public record Locator(String channel,String value) {
         public static Locator of(String channel,String value) {
@@ -72,6 +75,7 @@ public final class LogtoAccountRouter {
     private final byte[] contactKey;
     private final boolean historicalPhoneCoverage;
     private final boolean registrationEnabled;
+    private final Predicate<String> newRegistration;
     private final RecoveryPin recoveryPin;
     private final LogtoCanary recoveryCanary;
 
@@ -79,6 +83,14 @@ public final class LogtoAccountRouter {
             TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
             String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled,
             String recoverySetting,LogtoCanary recoveryCanary) {
+        this(cloudIssuer,localIssuer,cloud,local,db,tx,identities,bridge,localClient,contactKey,historicalPhoneCoverage,
+            registrationEnabled,recoverySetting,recoveryCanary,hash->true);
+    }
+
+    public LogtoAccountRouter(String cloudIssuer,String localIssuer,Directory cloud,Directory local,JdbcTemplate db,
+            TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
+            String contactKey,boolean historicalPhoneCoverage,boolean registrationEnabled,
+            String recoverySetting,LogtoCanary recoveryCanary,Predicate<String> newRegistration) {
         if(cloudIssuer.equals(localIssuer) || !bridge.compatibleWithRouting(cloudIssuer,localIssuer))
             throw new IllegalStateException("Inconsistent Logto routing issuers");
         this.cloudIssuer=cloudIssuer;this.localIssuer=localIssuer;this.cloud=cloud;this.local=local;this.db=db;
@@ -87,6 +99,7 @@ public final class LogtoAccountRouter {
         if(this.contactKey.length!=32)throw new IllegalStateException("Logto routing requires a 256-bit contact key");
         this.historicalPhoneCoverage=historicalPhoneCoverage;
         this.registrationEnabled=registrationEnabled;
+        this.newRegistration=Objects.requireNonNull(newRegistration);
         this.recoveryCanary=recoveryCanary;
         recoveryPin=recoveryCanary==null?null:RecoveryPin.parse(recoverySetting,localIssuer);
         db.query("SELECT locator_hash,issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash,verified_at "+
@@ -95,6 +108,26 @@ public final class LogtoAccountRouter {
 
     public LogtoNativeClient localClient(){return localClient;}
     public String stateNamespace(){return cloudIssuer+"|native-routed|"+localIssuer;}
+
+    public IdentityApi.Session signInHostedCloud(String token,String browser,String issuer,String subject,
+                                                String email,String phone,String name) {
+        if(!cloudIssuer.equals(issuer) || subject==null || subject.isBlank() || subject.length()>255)
+            throw failure(Kind.REVIEW);
+        String hash=subjectHash(cloudIssuer,subject);
+        return tx.execute(status -> {
+            var routes=db.query("""
+                SELECT issuer,subject_hash,canonical_hash,creator_id,migrated_from_hash
+                FROM logto_login_route WHERE subject_hash=? OR migrated_from_hash=? FOR UPDATE
+                """,(row,n)->new Binding(row.getString(1),row.getString(2),row.getString(3),row.getString(4),row.getString(5)),hash,hash);
+            Owner known=owner(hash);
+            if(known.id()==null || known.conflict() || routes.stream().anyMatch(row->
+                    !cloudIssuer.equals(row.issuer()) || !known.id().equals(row.creator()) || !valid(row)))
+                throw failure(Kind.REVIEW);
+            var signed=identities.signInExistingCloud(token,browser,issuer,subject,email,phone,name);
+            if(!known.id().equals(signed.creatorId()))throw failure(Kind.REVIEW);
+            return signed;
+        });
+    }
 
     IdentityApi.Session signInWithGoogle(String token,String browser,String subject,String verifiedEmail,
                                        String credential,String connectorId) {
@@ -109,6 +142,7 @@ public final class LogtoAccountRouter {
                 &&!oldHash.equals(choice.subjectHash());
             if(!verifiedMigration)throw failure(Kind.REVIEW);
         }
+        checkRegistrationAdmission(locator,choice);
         var flow=localClient.begin("SignIn");
         String verification=localClient.verifyGoogle(flow,connectorId,credential);
         try {
@@ -116,14 +150,14 @@ public final class LogtoAccountRouter {
             if(choice.newAccount())throw failure(Kind.REVIEW);
         } catch(LogtoNativeClient.ProviderFailure error) {
             if(!choice.newAccount()||!"user.user_not_exist".equals(error.code()))throw error;
-            confirmNew(locator,choice);
             var latest=cloud.google(subject);
             if(!latest.complete())throw failure(Kind.UNKNOWN);
             if(!latest.subjects().isEmpty())throw failure(Kind.REVIEW);
+            confirmNew(locator,choice);
             localClient.switchToRegister(flow);
             localClient.identify(flow,verification);
         }
-        var user=localClient.complete(flow);
+        var user=submit(locator,choice,()->localClient.complete(flow));
         return complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name());
     }
     public LogtoNativeClient client(Choice choice,LogtoNativeClient cloudClient) {
@@ -243,10 +277,43 @@ public final class LogtoAccountRouter {
         if(!selected.newAccount())throw failure(Kind.REVIEW);
         Kind current=resolve(contact).kind();
         if(current!=Kind.NEW)throw failure(current==Kind.UNKNOWN||current==Kind.BUSY?current:Kind.REVIEW);
+        checkRegistrationAdmission(contact,selected);
+    }
+
+    private boolean isRegistration(Choice choice) { return choice.newAccount() && choice.owner()==null; }
+
+    private void checkRegistrationAdmission(Locator contact,Choice selected) {
+        if(isRegistration(selected) && !newRegistration.test(locatorHash(contact)))
+            throw new DomainException("LOGIN_REGISTRATION_CLOSED","新用户注册暂未开放，请稍后再试");
+    }
+
+    /** Recheck immediately before the interaction can create a provider user. */
+    public LogtoNativeClient.VerifiedUser submit(Locator locator,Choice choice,Supplier<LogtoNativeClient.VerifiedUser> wire) {
+        if(!isRegistration(choice))return wire.get();
+        checkRegistrationAdmission(locator,choice);
+        LOG.info("logto_signup_attempt");
+        try {
+            return wire.get();
+        } catch(RuntimeException failed) {
+            LOG.warn("logto_signup_provider_error");
+            throw failed;
+        }
     }
 
     public IdentityApi.Session complete(Locator locator,Choice choice,String token,String browser,
                                          String subject,String email,String phone,String name) {
+        try {
+            var result=bindVerified(locator,choice,token,browser,subject,email,phone,name);
+            if(isRegistration(choice))LOG.info("logto_signup_success");
+            return result;
+        } catch(RuntimeException failed) {
+            if(isRegistration(choice))LOG.warn("logto_signup_ownership_rejected");
+            throw failed;
+        }
+    }
+
+    private IdentityApi.Session bindVerified(Locator locator,Choice choice,String token,String browser,
+                                             String subject,String email,String phone,String name) {
         if(!choice.allowed() || subject==null || subject.isBlank() || subject.length()>255
             || !locator.equals(Locator.of(locator.channel(),locator.channel().equals("email")?email:phone)))
             throw failure(Kind.REVIEW);
