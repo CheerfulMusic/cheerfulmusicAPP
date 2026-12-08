@@ -155,6 +155,17 @@ class TextReviewIntegrationTest {
         assertTrue(albums.mine(owner).isEmpty());
     }
 
+    @Test void choosingTheDefaultAlbumCoverClearsItsOldReceiptAndRejectsALateManualApproval() throws Exception {
+        String owner=owner(), id=UUID.randomUUID().toString();
+        var original=albums.save(owner,id,new ArtistAlbumService.Edit(0,"专辑","",false,java.util.List.of(),java.util.List.of(),false,picture()));
+        when(imageGateway.check(eq(ImageModerationGateway.Kind.ALBUM_COVER),any(),anyString())).thenReturn(new ImageModerationGateway.Result(ImageModerationGateway.Status.PENDING,"fixture","ad"));
+        var pending=albums.save(owner,id,new ArtistAlbumService.Edit(original.version(),"专辑","",false,java.util.List.of(),java.util.List.of(),false,picture()));
+        var review=profileEditors.status(owner,id).get(0);
+        var cleared=albums.save(owner,id,new ArtistAlbumService.Edit(pending.version(),"专辑","",false,java.util.List.of(),java.util.List.of(),true,null));
+        assertNull(cleared.coverKey()); assertTrue(profileEditors.status(owner,id).isEmpty());
+        assertThrows(DomainException.class,()->profileEditors.decide(review.id(),true,"operator",""));
+    }
+
     private void due(String id) { db.update("UPDATE text_moderation SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=?",id); }
 
     @Test void publicStoryUsesOnlyApprovedTextAndARevokedShareCannotReceiveALateApproval() {

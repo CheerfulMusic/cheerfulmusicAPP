@@ -175,7 +175,11 @@ public class ImageModerationWorkflow {
             db.update("UPDATE image_moderation SET source_cover_id=? WHERE id=?", current.isEmpty() ? null : current.get(0), id);
             return checked.approved();
         }
-        if (removed) supersede(owner, album, Kind.ALBUM_COVER);
+        if (removed) {
+            supersede(owner, album, Kind.ALBUM_COVER);
+            db.update("INSERT INTO image_moderation(id,creator_id,target_id,kind,status,media_type) VALUES(?,?,?,'ALBUM_COVER','SUPERSEDED',?)",
+                    UUID.randomUUID().toString(),owner,album,JPEG);
+        }
         return null;
     }
 
