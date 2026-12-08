@@ -433,8 +433,14 @@ describe('真实 Agent 对话与作品', () => {
     await wrapper.vm.$nextTick()
     expect(range.attributes('disabled')).toBeUndefined()
     expect(range.attributes('max')).toBe('120')
-    await range.setValue('75')
-    expect(seek).toHaveBeenCalledWith(75)
+    for (const value of ['45', '60', '75']) {
+      (range.element as HTMLInputElement).value = value
+      await range.trigger('input')
+    }
+    expect(seek).not.toHaveBeenCalled()
+    expect((range.element as HTMLInputElement).value).toBe('75')
+    await range.trigger('change')
+    expect(seek).toHaveBeenCalledExactlyOnceWith(75)
     player.current = { ...player.current, id: 'another-version' }
     await wrapper.vm.$nextTick()
     expect(wrapper.get('.listening-panel h2').text()).toBe(song.title)
