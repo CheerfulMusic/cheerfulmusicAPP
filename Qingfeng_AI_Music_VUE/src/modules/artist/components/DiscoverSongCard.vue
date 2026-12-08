@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { t, locale } from '../../../shared/i18n'
-import NavIcon from '../../../shared/ui/NavIcon.vue'
+import { t } from '../../../shared/i18n'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 import type { DiscoverSong } from '../api/artist'
 import { discoverSongHref } from '../api/discover-song'
@@ -33,9 +32,6 @@ defineEmits<{ play: [] }>()
     </div>
     <div class="discover-song-meta">
       <RouterLink :to="{ name: 'artist-home', params: { id: song.artistId } }">{{ song.stageName }}</RouterLink>
-      <span v-if="song.plays !== undefined" :aria-label="t('{count} 次播放', { count: new Intl.NumberFormat(locale).format(song.plays) })">
-        <NavIcon name="play" />{{ new Intl.NumberFormat(locale, { notation: 'compact' }).format(song.plays) }}
-      </span>
     </div>
   </li>
 </template>
@@ -57,8 +53,6 @@ defineEmits<{ play: [] }>()
 .discover-song-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; color: #73737e; font-size: .8rem; line-height: 1.6; }
 .discover-song-meta a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .discover-song-meta a:hover { color: #ca3025; }
-.discover-song-meta span { display: inline-flex; flex: none; align-items: center; gap: 2px; font-size: .73rem; }
-.discover-song-meta svg { width: 12px; height: 12px; }
 .discover-play:focus-visible, a:focus-visible { outline: 3px solid #b82c23; outline-offset: 3px; }
 @media (max-width: 480px) {
   .discover-song-heading h3 { font-size: .89rem; }
