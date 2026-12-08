@@ -1,5 +1,8 @@
 """Offline proofs for worker-only KIE rollout ordering."""
 import importlib.util
+import io
+import tempfile
+import zipfile
 from pathlib import Path
 import sys
 import unittest
@@ -67,6 +70,37 @@ class KieWorkerTest(unittest.TestCase):
         r,e,w=self.harness(fail);self.assertFalse(r.publish())
         self.assertFalse(r.worker_attempted);self.assertIn(('A','resume_intake'),e);self.assertNotIn(('B','rollback_worker'),e)
         self.assertFalse(w.retained)
+
+    @staticmethod
+    def migration_fixture(folder,name,newline,changed=False):
+        library=io.BytesIO()
+        with zipfile.ZipFile(library,'w') as nested:
+            for version in range(1,92):
+                sql='CREATE TABLE example_'+str(version)+' (id BIGINT);\n'
+                if changed and version==87:sql='CREATE TABLE example_87 (id VARCHAR(64));\n'
+                nested.writestr('db/migration/V'+str(version)+'__fixture.sql',sql.replace('\n',newline).encode())
+        path=Path(folder)/name
+        with zipfile.ZipFile(path,'w') as jar:
+            jar.writestr('BOOT-INF/classes/release-commit.txt',operator.CANDIDATE+'\n')
+            jar.writestr('BOOT-INF/lib/qf-infrastructure-fixture.jar',library.getvalue())
+        return path
+
+    def test_migration_line_endings_are_equivalent(self):
+        with tempfile.TemporaryDirectory(prefix='kie-migration-eol-') as folder:
+            unix=self.migration_fixture(folder,'unix.jar','\n')
+            windows=self.migration_fixture(folder,'windows.jar','\r\n')
+            first=operator.migrations(unix,operator.CANDIDATE)
+            second=operator.migrations(windows,operator.CANDIDATE)
+            self.assertEqual(len(first),91)
+            self.assertEqual(first,second)
+
+    def test_substantive_migration_change_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix='kie-migration-content-') as folder:
+            original=self.migration_fixture(folder,'original.jar','\r\n')
+            changed=self.migration_fixture(folder,'changed.jar','\n',changed=True)
+            with self.assertRaisesRegex(RuntimeError,'Worker migration resources changed'):
+                operator.need(operator.migrations(original,operator.CANDIDATE)==operator.migrations(changed,operator.CANDIDATE),
+                    'Worker migration resources changed')
 
     def test_source_scope_is_six_non_schema_files(self):
         self.assertEqual(operator.BASE,'5f6902a9d450c704a74a8c830d00e0ef48b9635f')
