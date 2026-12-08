@@ -39,6 +39,7 @@ vi.mock('../src/modules/artist/components/ProfileWorks.vue', () => ({ default: {
 vi.mock('../src/modules/artist/components/PublishSongDialog.vue', () => ({ default: { template: '<div />' } }))
 
 import MyArtistProfilePage from '../src/modules/artist/pages/MyArtistProfilePage.vue'
+import TextReviewNotice from '../src/shared/media/TextReviewNotice.vue'
 
 const profile = () => ({
   publicId: null, stageName: '测试歌手', tagline: '', avatarKey: null, coverKey: null,
@@ -113,6 +114,15 @@ afterEach(() => {
 })
 
 describe('profile image cropping and save lifecycle', () => {
+  it('keeps the current draft when an approved review refreshes the saved profile', async () => {
+    const wrapper = await editingPage()
+    await wrapper.get('textarea').setValue('还在编辑的个人简介')
+    mocks.load.mockResolvedValue({ ...profile(), tagline: '后台刚刚通过的简介' })
+    wrapper.findAllComponents(TextReviewNotice).find(component => component.props('kind') === 'ARTIST_BIO')!.vm.$emit('changed', { kind: 'ARTIST_BIO', status: 'APPROVED' })
+    await flushPromises()
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('还在编辑的个人简介')
+    expect(wrapper.find('form').exists()).toBe(true)
+  })
   it('shows the account ID below the stage name as non-editable text rather than the artist public ID', async () => {
     mocks.load.mockResolvedValueOnce({ ...profile(), publicId: '22222222-2222-4222-8222-222222222222' })
     const wrapper = mount(MyArtistProfilePage, { global: { stubs: { RouterLink: true, Teleport: true } } })
