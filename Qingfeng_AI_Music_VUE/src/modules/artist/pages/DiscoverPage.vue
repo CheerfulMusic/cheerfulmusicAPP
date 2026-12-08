@@ -806,13 +806,13 @@ onBeforeUnmount(() => {
           </section>
           <section id="discover-today" class="discover-shelf">
             <header class="discover-section-heading">
-              <div class="discover-shelf-heading"><h2>{{ t('今日热歌') }}</h2><p>{{ t(cumulativeHotSongs.length ? '暂按累计播放量排序' : '新发布优先，同日按发布当天播放量排序') }}</p></div>
+              <h2>{{ t('今日热歌') }}</h2>
               <button v-if="rankingRows.length" class="discover-chart-expand" :class="{ 'has-three-or-fewer': rankingRows.length <= 3 }" type="button" :aria-expanded="expanded === 'today'"
                 @click="expanded = expanded === 'today' ? undefined : 'today'">{{ t(expanded === 'today' ? '收起' : '查看全部') }} ›</button>
             </header>
             <DiscoverShelf :label="t('今日热歌')" :rows="rankingRows" variant="square" mobile-list="ranked" :loading="editorialLoading" :failed="shelvesFailed"
               :empty="t(shelves?.listeningDataAvailable ? '广场还没有公开发布的歌曲。' : '今日播放排行暂不可用。')"
-              :expanded="expanded === 'today'" show-plays @retry="loadShelves" @play="play($event, rankingRows)" />
+              :expanded="expanded === 'today'" @retry="loadShelves" @play="play($event, rankingRows)" />
           </section>
           <section v-for="section in genreShelves" :id="'discover-' + section.id" :key="section.id" class="discover-shelf">
             <header class="discover-section-heading">
@@ -838,7 +838,7 @@ onBeforeUnmount(() => {
                 <ArtistAvatar :name="artist.stageName" :src="artist.avatarKey ? publicAvatarUrl(artist.artistId, artist.avatarKey) : undefined" />
                 <div>
                   <strong>{{ artist.stageName }}</strong>
-                  <span v-if="'songs' in artist">{{ t('{count} 首作品', { count: count.format(artist.songs) }) }} · {{ t('{count} 次播放', { count: count.format(artist.plays) }) }}</span>
+                  <span v-if="'songs' in artist">{{ t('{count} 首作品', { count: count.format(artist.songs) }) }}</span>
                 </div>
                 <span class="discover-side-arrow" aria-hidden="true">›</span>
               </RouterLink>
@@ -876,7 +876,6 @@ onBeforeUnmount(() => {
                   <RouterLink v-if="row.artistId && row.stageName" :to="{ name: 'artist-home', params: { id: row.artistId } }">{{ row.stageName }}</RouterLink>
                   <span v-else-if="row.stageName">{{ row.stageName }}</span>
                 </span>
-                <span v-if="row.plays !== undefined" class="discover-ranking-count">{{ count.format(row.plays) }}</span>
               </div>
             </li>
           </ol>
@@ -889,7 +888,7 @@ onBeforeUnmount(() => {
         </section>
       </aside>
     </div>
-    <PlaylistDetails v-if="playlistDetails" :playlist="playlistDetails" @close="selectedPlaylist = ''" />
+    <PlaylistDetails v-if="playlistDetails" :playlist="playlistDetails" hide-plays @close="selectedPlaylist = ''" />
   </div>
 </template>
 

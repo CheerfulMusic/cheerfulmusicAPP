@@ -704,7 +704,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
       <h2 id="song-share-title" tabindex="-1">{{ t('分享歌曲') }}</h2>
       <p v-if="summary" class="save-info" role="status">
         {{ t(stateLabel[summary.status]) }}
-        <template v-if="summary.status !== 'PRIVATE'"> · {{ t('{count} 次访问', { count: summary.views }) }} · {{ t('{count} 次播放', { count: summary.plays }) }}</template>
+        <template v-if="summary.status !== 'PRIVATE'"> · {{ t('{count} 次访问', { count: summary.views }) }}</template>
       </p>
       <div v-if="loadError && !song && !busy" class="notice error" role="alert">
         <p>{{ t(loadError) }}</p>

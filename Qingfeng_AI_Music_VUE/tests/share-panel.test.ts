@@ -642,9 +642,11 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     mocks.get.mockResolvedValue(active(token, 'Live & Loud', shortCode))
     mount(); await flush()
     const panel = document.querySelector('.international-share-dialog')!
-    expect(panel.querySelector('.save-info')?.textContent?.replace(/\s+/g, ' ')).toContain(
-      english ? 'Public preview enabled · 5 visits · 2 plays' : '5 次访问 · 2 次播放',
+    const shareStatus = panel.querySelector('.save-info')?.textContent?.replace(/\s+/g, ' ').trim()
+    expect(shareStatus).toContain(
+      english ? 'Public preview enabled · 5 visits' : '5 次访问',
     )
+    expect(shareStatus).not.toMatch(/2 plays|2 次播放/)
     expect(panel.querySelector('.international-song-details h3')?.textContent).toBe('Live & Loud')
     expect(panel.querySelector('.international-song-artist')?.textContent).toBe('公开艺名')
     expect(panel.querySelector('.international-share-card-image')?.getAttribute('src')).toBe('blob:share-card')

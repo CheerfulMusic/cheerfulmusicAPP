@@ -174,7 +174,8 @@ it.each([true, false])('respects empty and disabled published genres and playlis
 it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featured and jazz tracks for guests with the configured cover of %s', async id => {
   const cover='11111111-1111-4111-8111-111111111111'
   const featured={ ref: { source: 'UPLOADED', id: 'public-featured', version: 0 },
-    title: '正式发布的青风推荐', artist: '运营艺人', audio: '/api/public/editorial/uploads/public-featured/audio', cover: '/cover.jpg' }
+    title: '正式发布的青风推荐', artist: '运营艺人', audio: '/api/public/editorial/uploads/public-featured/audio', cover: '/cover.jpg',
+    counts: { plays: 42, likes: 7 } }
   const jazz={ ref: { source: 'SAMPLE', id, version: 0, group: 'square', coverImage: cover, displayTitle: '正式发布的爵士歌名' },
     title: '原爵士歌名', artist: '运营艺人', audio: '/media/jazz.mp3', cover: '/old.jpg' }
   mocks.editorial.mockResolvedValue({
@@ -184,6 +185,7 @@ it.each(['prayer-beneath-the-stars', 'body-language'])('renders published featur
   const wrapper=await open(true)
   expect(mocks.editorial).toHaveBeenCalledWith('discover',true,expect.any(Function))
   expect(wrapper.get('#discover-featured').text()).toContain(featured.title)
+  expect(wrapper.findAll('#discover-featured .track-meta').map(meta => meta.text())).toEqual(['运营艺人', '点赞 7'])
   const shelf=wrapper.get('#discover-jazz-soul')
   expect(shelf.text()).toContain('正式发布的爵士歌名')
   expect(shelf.findAll('img').some(image=>image.attributes('src')?.endsWith('/public/editorial/banner-images/'+cover))).toBe(true)
@@ -414,7 +416,8 @@ describe('Discover editorial layout with real content', () => {
     ])
     expect(wrapper.get('#discover-vocal .shelf-wide').text()).toContain('歌曲真人')
     expect(wrapper.get('#discover-featured header').text()).toContain('编辑精选')
-    expect(wrapper.get('#discover-today header').text()).toContain('新发布优先，同日按发布当天播放量排序')
+    expect(wrapper.get('#discover-today header h2').text()).toBe('今日热歌')
+    expect(wrapper.find('#discover-today header p').exists()).toBe(false)
     const tiles = wrapper.findAll('.discover-playlist-tiles button')
     expect(tiles.map(tile => tile.get('strong').text())).toEqual(['欧美流行', 'Hip-Hop&R&B', '圣诞', '华语流行', '电子'])
     expect(tiles.map(tile => tile.get('.discover-playlist-title > span').text())).toEqual([
@@ -677,9 +680,10 @@ describe('Discover editorial layout with real content', () => {
     expect(featured.get('header').text()).toContain('新声推荐')
     expect(featured.findAll('.shelf-square .track-title').map(title => title.text())).toEqual(['歌曲最新', '歌曲不同歌手'])
     const hot = wrapper.get('#discover-today')
-    expect(hot.get('header').text()).toContain('暂按累计播放量排序')
+    expect(hot.get('header h2').text()).toBe('今日热歌')
+    expect(hot.find('header p').exists()).toBe(false)
     expect(hot.findAll('.shelf-square .track-title').map(title => title.text())).toEqual(['歌曲累计热门'])
-    expect(hot.get('.track-count').text()).toBe('123')
+    expect(hot.get('.track-meta').text()).toBe('歌手累计热门')
     expect(wrapper.get('#discover-popular-title').text()).toBe('累计热歌榜')
   })
 
@@ -706,6 +710,8 @@ describe('Discover editorial layout with real content', () => {
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(mocks.list).toHaveBeenLastCalledWith('latest', 0, 'folk', '海风')
+    expect(wrapper.get('.discover-song-meta').text()).toBe('歌手latest')
+    expect(wrapper.find('.discover-song-meta [aria-label]').exists()).toBe(false)
     await wrapper.get('.discover-more button').trigger('click')
     await flushPromises()
     expect(mocks.list).toHaveBeenLastCalledWith('latest', 1, 'folk', '海风')
@@ -778,28 +784,31 @@ describe('Discover editorial layout with real content', () => {
     expect(mocks.toggle.mock.lastCall![0].id).toBe(release.song.id)
   })
 
-  it('shows public cumulative plays on hot cards and the sidebar while preserving the server ranking', async () => {
+  it('hides cumulative plays on hot cards, the sidebar ranking and popular creators while preserving order', async () => {
     mocks.shelves.mockResolvedValue(shelfData([song('每日第一', 202), song('每日第二', 300)]))
+    mocks.list.mockImplementation(async (tab: string) => ({
+      ...page([song(tab)]), artists: [{ artistId: 'a', stageName: '广场创作者', avatarKey: null, songs: 2, plays: 502 }],
+    }))
     const wrapper = await open()
     expect(wrapper.findAll('#discover-today .track-title').map(row => row.text()))
       .toEqual(['歌曲每日第一', '歌曲每日第二'])
     expect(wrapper.findAll('.discover-ranking-info strong').map(row => row.text()))
       .toEqual(['歌曲每日第一', '歌曲每日第二'])
-    const counts = ['202', '300']
-    expect(wrapper.findAll('#discover-today .track-count').map(row => row.text())).toEqual(counts)
-    expect(wrapper.findAll('.discover-ranking-count').map(row => row.text())).toEqual(counts)
+    expect(wrapper.get('#discover-today').text()).not.toMatch(/202|300|播放量/)
+    expect(wrapper.get('.discover-ranking').text()).not.toMatch(/202|300/)
+    expect(wrapper.get('#discover-artists .discover-side-row div span').text()).toBe('2 首作品')
   })
 
-  it('plays the selected ranking queue and updates matching play counts across sections once', async () => {
+  it('plays the selected ranking queue, records playback once and refreshes the ranking', async () => {
     mocks.shelves.mockImplementation(async () => shelfData([song('共同作品', 12 + mocks.record.mock.calls.length), song('榜单第二')]))
     mocks.list.mockResolvedValue(page([song('共同作品')]))
     const wrapper = await open()
+    expect(mocks.shelves).toHaveBeenCalledTimes(1)
     await wrapper.get('.discover-ranking-play').trigger('click')
     await flushPromises()
     expect(mocks.queue.mock.calls[0]![0].map((track: PlayableTrack) => track.id)).toEqual(['共同作品', '榜单第二'])
     expect(mocks.record).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('.discover-ranking-row .discover-ranking-count').text()).toBe('13')
-    expect(wrapper.get('#discover-today .track-count').text()).toBe('13')
+    expect(mocks.shelves).toHaveBeenCalledTimes(2)
     await wrapper.get('.discover-ranking-play').trigger('click')
     await wrapper.get('.discover-ranking-play').trigger('click')
     await flushPromises()
@@ -815,6 +824,7 @@ describe('Discover editorial layout with real content', () => {
     const firstTitle = wrapper.get('.discover-playlist-title strong').text()
     await wrapper.get('.discover-playlist-tiles button').trigger('click')
     expect(wrapper.get('.test-playlist').text()).toContain(firstTitle)
+    expect(wrapper.get('.test-playlist').attributes('hide-plays')).toBeDefined()
   })
 
   it('shows popular slides even when the featured request is still pending', async () => {
