@@ -58,9 +58,9 @@ class KieRequestLimiterTest {
         assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM generation_worker_lock WHERE provider=?",Integer.class,"kie-rate:"+account+":CREATE"));
     }
 
-    @Test void configuredSpacingStaysBelowTheDocumentedWindowCeilings(){
-        String account=scope();var limiter=new KieRequestLimiter(jdbc,new TransactionTemplate(manager),account,18,8,Duration.ofSeconds(1));
-        assertSlotSpacing(limiter,account,KieRequestLimiter.Kind.CREATE,556);
+    @Test void configuredSpacingSupportsThirtyEightCreatesPerTenSeconds(){
+        String account=scope();var limiter=new KieRequestLimiter(jdbc,new TransactionTemplate(manager),account,38,8,Duration.ofSeconds(1));
+        assertSlotSpacing(limiter,account,KieRequestLimiter.Kind.CREATE,264);
         assertSlotSpacing(limiter,account,KieRequestLimiter.Kind.READ,126);
     }
 
@@ -75,7 +75,7 @@ class KieRequestLimiterTest {
 
     @Test void settingsCannotSilentlyExceedTheAccountLimits(){
         var tx=new TransactionTemplate(manager);
-        assertThrows(IllegalArgumentException.class,()->new KieRequestLimiter(jdbc,tx,scope(),21,8,Duration.ofSeconds(1)));
+        assertThrows(IllegalArgumentException.class,()->new KieRequestLimiter(jdbc,tx,scope(),39,8,Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class,()->new KieRequestLimiter(jdbc,tx,scope(),18,11,Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class,()->new KieRequestLimiter(jdbc,tx,scope(),18,8,Duration.ZERO));
         assertThrows(IllegalArgumentException.class,()->new KieRequestLimiter(jdbc,tx,"../bad",18,8,Duration.ofSeconds(1)));
