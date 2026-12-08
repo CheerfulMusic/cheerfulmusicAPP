@@ -637,6 +637,7 @@
       "source": "com/qingfeng/music/server/web/app/CreditsController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/credits\")",
+        "@GetMapping(\"/history\")",
         "@GetMapping"
       ],
       "mode": "tool",
