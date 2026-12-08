@@ -11,26 +11,40 @@ public final class MembershipPaymentFunding {
               AND f.unfunded=TRUE AND f.refund_minor=p.price_minor
               AND f.refund_review_minor=0 AND f.review_required=FALSE AND f.dispute_status='none'
         """;
+    // WeChat keeps review_required after a verified refund. Only the confirmed native amount releases its month.
+    private static final String FULL_WECHAT_REFUND = """
+        SELECT 1 FROM wechat_payment_quote f JOIN payment_order o ON o.id=f.order_id
+            WHERE f.period_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.kind='MONTH'
+              AND f.unfunded=TRUE AND f.cny_minor>0 AND f.refund_minor=f.cny_minor
+              AND p.currency='CNY' AND p.price_minor=f.cny_minor
+              AND o.creator_id=p.owner_id AND o.status='PAID' AND o.currency='CNY'
+              AND o.amount*100=f.cny_minor
+        """;
     private final JdbcTemplate db;
     private volatile boolean installed;
 
     public MembershipPaymentFunding(JdbcTemplate db) { this.db = db; }
 
     public boolean installed() {
-        if (!installed) installed = Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection -> {
+        if (!installed) installed = hasTable("stripe_membership_payment");
+        return installed;
+    }
+
+    private boolean hasTable(String name) {
+        return Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) connection -> {
             var metadata = connection.getMetaData();
-            String table = metadata.storesUpperCaseIdentifiers() ? "STRIPE_MEMBERSHIP_PAYMENT" : "stripe_membership_payment";
+            String table = metadata.storesUpperCaseIdentifiers() ? name.toUpperCase(java.util.Locale.ROOT) : name;
             try (var rows = metadata.getTables(connection.getCatalog(), connection.getSchema(), table, new String[]{"TABLE"})) {
                 while (rows.next()) if (table.equalsIgnoreCase(rows.getString("TABLE_NAME"))) return true;
                 return false;
             }
         }));
-        return installed;
     }
 
     /** Only a fully confirmed refund releases the calendar; a dispute or pending refund does not. */
     public String calendarPeriodFilter(String readLock) {
-        return installed() ? " AND NOT EXISTS (" + FULL_STRIPE_REFUND + readLock + ")" : "";
+        return (installed() ? " AND NOT EXISTS (" + FULL_STRIPE_REFUND + readLock + ")" : "")
+            + (hasTable("wechat_payment_quote") ? " AND NOT EXISTS (" + FULL_WECHAT_REFUND + readLock + ")" : "");
     }
 
     public boolean fullyRefundedStripePeriod(String owner,String invoice) {
@@ -44,14 +58,8 @@ public final class MembershipPaymentFunding {
              AND NOT EXISTS (SELECT 1 FROM stripe_membership_payment f
                  WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.unfunded=TRUE)
             """ : "";
-        boolean paypal=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) c->{
-            String name=c.getMetaData().storesUpperCaseIdentifiers()?"PAYPAL_MEMBERSHIP_PAYMENT":"paypal_membership_payment";
-            try(var rows=c.getMetaData().getTables(c.getCatalog(),null,name,new String[]{"TABLE"})){return rows.next();}
-        }));
-        boolean wechat=Boolean.TRUE.equals(db.execute((ConnectionCallback<Boolean>) c->{
-            String name=c.getMetaData().storesUpperCaseIdentifiers()?"WECHAT_PAYMENT_QUOTE":"wechat_payment_quote";
-            try(var rows=c.getMetaData().getTables(c.getCatalog(),null,name,new String[]{"TABLE"})){return rows.next();}
-        }));
+        boolean paypal=hasTable("paypal_membership_payment");
+        boolean wechat=hasTable("wechat_payment_quote");
         return filter+(paypal?" AND NOT EXISTS (SELECT 1 FROM paypal_membership_payment f WHERE f.invoice_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.unfunded=TRUE) ":"")
             +(wechat?" AND NOT EXISTS (SELECT 1 FROM wechat_payment_quote f WHERE f.period_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.kind='MONTH' AND f.unfunded=TRUE) ":"");
     }

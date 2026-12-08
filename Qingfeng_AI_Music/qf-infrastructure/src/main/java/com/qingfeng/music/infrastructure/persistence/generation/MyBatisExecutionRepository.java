@@ -104,7 +104,7 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
     }
     @Override
     public Optional<Execution> claimUnassigned(Set<String> eligible, String token, Instant now, Instant until) {
-        if (firstDispatch == null || eligible.stream().noneMatch(MusicAccounts::isSuno)) return Optional.empty();
+        if (firstDispatch == null || eligible.isEmpty()) return Optional.empty();
         return claimTransactions.execute(tx -> {
             Instant probeTime = mapper.databaseNow();
             var candidates = mapper.candidates(MusicAccounts.UNASSIGNED, probeTime, Phase.SUBMIT.name(), true);
@@ -154,8 +154,8 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         }
         if (selected != null) return selected;
         if (eligible.contains(MusicAccounts.ACE) && occupied.getOrDefault(MusicAccounts.ACE,0)<firstDispatch.aceLimit()
-                && kie.stream().allMatch(account -> eligible.contains(account)
-                        && accepted.getOrDefault(account,0)>=firstDispatch.kieLimit())) return MusicAccounts.ACE;
+                && (kie.stream().noneMatch(eligible::contains) || kie.stream().allMatch(account -> eligible.contains(account)
+                        && accepted.getOrDefault(account,0)>=firstDispatch.kieLimit()))) return MusicAccounts.ACE;
         return null;
     }
 
@@ -224,6 +224,10 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
 
     public boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){
         return transition(Stage.SUBMIT, task, token, next, () -> mapper.deferUnaccepted(task,token,code,now,next));
+    }
+    public boolean fallbackUnaccepted(String task,String token,String attempt,Instant now) {
+        return firstDispatch!=null && firstDispatch.aceLimit()>0
+            && transition(Stage.SUBMIT,task,token+":ace",now,()->mapper.fallbackUnaccepted(task,token,attempt,now));
     }
     public void accepted(String task,String external,Instant now,Instant next) {
         if (transition(Stage.QUERY, task, "accepted", next, () -> mapper.accepted(task,external,now,next))) return;

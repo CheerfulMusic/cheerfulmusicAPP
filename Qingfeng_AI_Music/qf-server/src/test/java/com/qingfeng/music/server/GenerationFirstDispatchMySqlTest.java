@@ -197,6 +197,35 @@ class GenerationFirstDispatchMySqlTest {
         assertEquals(0,waiting());
     }
 
+    @Test void allKieAccountsUnavailableCanDispatchUnassignedWorkToAce() {
+        String id=queued(MusicAccounts.UNASSIGNED);
+        assertEquals(id,claimUnassigned(Set.of(MusicAccounts.ACE)).orElseThrow().task().id());
+        assertEquals(MusicAccounts.ACE,fixture.queryForObject("SELECT provider FROM generation_task WHERE id=?",String.class,id));
+    }
+
+    @Test void onlyDurableUnsentProofCanMoveAnExistingTaskAndAceStillEnforcesItsCap() {
+        String id=queued(B);
+        var task=repository.claim(B,"source",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,2).orElseThrow();
+        assertTrue(repository.startSubmission(id,"source",PROCESS_CLOCK));
+        String attempt=repository.attempt(id,"SUBMIT",actualTime());
+        assertFalse(repository.fallbackUnaccepted(id,"source",attempt,actualTime()));
+        repository.finishAttempt(attempt,"NOT_SENT","PROVIDER_CONNECT_FAILED",actualTime());
+        assertFalse(repository.fallbackUnaccepted(id,"wrong-owner",attempt,actualTime()));
+        assertTrue(repository.fallbackUnaccepted(id,"source",attempt,actualTime()));
+        assertFalse(repository.fallbackUnaccepted(id,"source",attempt,actualTime()));
+        assertEquals(MusicAccounts.ACE,fixture.queryForObject("SELECT provider FROM generation_task WHERE id=?",String.class,id));
+        assertEquals(1,fixture.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND outcome='NOT_SENT'",Integer.class,id));
+        accepted(MusicAccounts.ACE,ACE_FIXTURE_LIMIT);
+        assertTrue(repository.claim(MusicAccounts.ACE,"full",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,ACE_FIXTURE_LIMIT).isEmpty());
+        fixture.update("UPDATE generation_task SET status='SUCCEEDED' WHERE provider=? AND status='RUNNING'",MusicAccounts.ACE);
+        var fallback=repository.claim(MusicAccounts.ACE,"next",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,ACE_FIXTURE_LIMIT).orElseThrow();
+        assertEquals(id,fallback.task().id());
+        assertTrue(repository.startSubmission(id,"next",PROCESS_CLOCK));
+        repository.accepted(id,"ace-receipt",actualTime(),actualTime());
+        assertFalse(repository.fallbackUnaccepted(id,"next",attempt,actualTime()));
+        assertEquals("ace-receipt",fixture.queryForObject("SELECT provider_task_id FROM generation_task WHERE id=?",String.class,id));
+    }
+
     @Test void vocalAndOrdinaryShareTheCapAndAnExpiredLeaseCannotBeRenewedOrStarted() {
         String vocal = MusicAccounts.vocalQueue(KIE);
         accepted(vocal,1);

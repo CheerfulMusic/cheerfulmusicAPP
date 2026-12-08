@@ -348,7 +348,8 @@ final class WeChatPurchases {
         if("MONTH".equals(kind)) {
             Instant start=instant(q.get("starts_at"));
             if(start==null) {
-                start=now().truncatedTo(ChronoUnit.SECONDS);
+                // A refunded month may be repurchased within the same second; keep the database's microseconds.
+                start=now();
                 db.update("UPDATE wechat_payment_quote SET starts_at=?,ends_at=? WHERE id=? AND starts_at IS NULL",Timestamp.from(start),Timestamp.from(monthEnd(start)),id);
                 q=quoteRow(id,owner);
             }

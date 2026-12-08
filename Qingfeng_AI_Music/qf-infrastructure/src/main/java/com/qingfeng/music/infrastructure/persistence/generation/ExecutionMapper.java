@@ -140,6 +140,15 @@ public interface ExecutionMapper {
         """)
     int deferUnaccepted(@Param("id")String id,@Param("token")String token,@Param("code")String code,
                         @Param("now")Instant now,@Param("next")Instant next);
+    @Update("""
+        UPDATE generation_task SET provider='ace-music',status='QUEUED',last_error_code=NULL,
+          next_attempt_at=#{now},updated_at=#{now},submit_attempts=0,lease_token=NULL,lease_until=NULL
+        WHERE id=#{id} AND status='SUBMITTING' AND lease_token=#{token} AND lease_until>#{now}
+          AND provider_task_id IS NULL AND (provider='kie-suno' OR provider LIKE 'kie-suno:%')
+          AND EXISTS (SELECT 1 FROM generation_attempt a WHERE a.id=#{attempt} AND a.task_id=#{id}
+            AND a.phase='SUBMIT' AND a.outcome='NOT_SENT' AND a.error_code='PROVIDER_CONNECT_FAILED')
+        """)
+    int fallbackUnaccepted(@Param("id")String id,@Param("token")String token,@Param("attempt")String attempt,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='RUNNING',provider_task_id=#{external},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND status IN ('SUBMITTING','SUBMISSION_UNKNOWN') AND provider_task_id IS NULL")
     int accepted(@Param("id")String id,@Param("external")String external,@Param("now")Instant now,@Param("next")Instant next);
     @Update("UPDATE generation_task SET status='RUNNING',provider_task_id=#{external},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND status='FAILED' AND last_error_code='CHECKING_CLOSED' AND provider_task_id IS NULL")

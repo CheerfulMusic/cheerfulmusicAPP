@@ -249,6 +249,43 @@ class WeChatPurchasesTest {
         assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
         assertEquals(100,db.queryForObject("SELECT original FROM p0_credit_batch WHERE source_type='MONTHLY'",Integer.class));
     }
+    @Test void fullNativeRefundReleasesTheCalendarAndRepurchasePreservesAllOldHistory() {
+        String id=buy();ledger.credit("a",7,"first-login:a");
+        var period=ledger.membershipPeriods().active("a").orElseThrow();
+        var originalPeriod=db.queryForMap("SELECT * FROM membership_period WHERE invoice_ref=?",period.invoice());
+        var order=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        var refund=json.readTree("{\"id\":\"re_fixture\",\"status\":\"succeeded\",\"charge\":\"ch_fixture\",\"amount\":7128}");
+        var charge=(ObjectNode)nativePayment((String)order.get("provider_capture_id"),7128).path("latest_charge");
+        charge.put("id","ch_fixture");doReturn(charge).when(gateway).retrieveCharge("ch_fixture");
+        purchases.refund(order,refund).apply().run();
+        var refundedQuote=db.queryForMap("SELECT * FROM wechat_payment_quote WHERE id=?",id);
+        var history=db.queryForList("SELECT * FROM credit_ledger ORDER BY entry_type,reference_id");
+        assertEquals(true,refundedQuote.get("review_required"));
+        assertTrue(ledger.membershipPeriods().nextNonOverlappingStart("a").isEmpty());
+        assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(7,ledger.balance("a"));
+        String replacement=reserve(quote("MONTH","basic",null,null));paid(replacement);paid(replacement);
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id='a'",Integer.class));
+        assertEquals(107,ledger.balance("a"));
+        assertNotEquals(period.invoice(),ledger.membershipPeriods().active("a").orElseThrow().invoice());
+        assertEquals(originalPeriod,db.queryForMap("SELECT * FROM membership_period WHERE invoice_ref=?",period.invoice()));
+        assertEquals(order,db.queryForMap("SELECT * FROM payment_order WHERE id=?",id));
+        assertEquals(refundedQuote,db.queryForMap("SELECT * FROM wechat_payment_quote WHERE id=?",id));
+        assertTrue(db.queryForList("SELECT * FROM credit_ledger ORDER BY entry_type,reference_id").containsAll(history));
+        assertEquals("UNFUNDED",db.queryForObject("SELECT status FROM p0_credit_batch WHERE membership_period_ref=?",String.class,period.invoice()));
+        assertEquals(7,db.queryForObject("SELECT original FROM p0_credit_batch WHERE reference='first-login:a'",Long.class));
+    }
+    @ParameterizedTest @ValueSource(strings={"partial","pending","failed","unverified"})
+    void incompleteWechatRefundCannotReleaseTheCalendar(String kind) {
+        String id=buy();var order=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        long returned=kind.equals("partial")?200:7128;
+        var refund=json.readTree("{\"id\":\"re_fixture\",\"status\":\"succeeded\",\"charge\":\"ch_fixture\",\"amount\":"+returned+"}");
+        if(kind.equals("pending")||kind.equals("failed"))((ObjectNode)refund).put("status",kind);
+        var charge=(ObjectNode)nativePayment((String)order.get("provider_capture_id"),returned).path("latest_charge");
+        charge.put("id","ch_fixture");doReturn(charge).when(gateway).retrieveCharge("ch_fixture");
+        if(kind.equals("unverified"))db.update("UPDATE wechat_payment_quote SET unfunded=TRUE,review_required=TRUE WHERE id=?",id);
+        else purchases.refund(order,refund).apply().run();
+        assertTrue(ledger.membershipPeriods().nextNonOverlappingStart("a").isPresent());
+    }
     @Test void calendarMonthHandlesMonthEndAndLeapYear() {
         assertEquals(Instant.parse("2027-02-28T10:00:00Z"),WeChatPurchases.monthEnd(Instant.parse("2027-01-31T10:00:00Z")));
         assertEquals(Instant.parse("2028-02-29T10:00:00Z"),WeChatPurchases.monthEnd(Instant.parse("2028-01-31T10:00:00Z")));

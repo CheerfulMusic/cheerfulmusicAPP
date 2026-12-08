@@ -28,6 +28,8 @@ public interface ExecutionRepository {
     boolean renew(String provider,String task,String token,Instant now,Instant until);
     boolean startSubmission(String task, String token, Instant now);
     default boolean deferUnaccepted(String task,String token,String code,Instant now,Instant next){return false;}
+    /** A durable NOT_SENT connection failure may move to ACE; accepted or uncertain tasks must stay bound. */
+    default boolean fallbackUnaccepted(String task,String token,String attempt,Instant now){return false;}
     void accepted(String task, String externalId, Instant now, Instant next);
     void unknown(String task, String token, String code, Instant now);
     void running(String task, String token, int failures, String code, Instant now, Instant next);

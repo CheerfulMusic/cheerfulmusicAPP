@@ -198,8 +198,13 @@ public final class GenerationWorker implements AutoCloseable {
             repository.finishAttempt(attempt,"REJECTED",rejected.code(),now());
             log(task.id(),"SUBMIT",rejected.code(),rejected);
         } catch (MusicProvider.NotSubmitted notSent) {
-            finishUnaccepted(task.id(),token,notSent.code(),null);
             repository.finishAttempt(attempt,"NOT_SENT",notSent.code(),now());
+            var dispatch=accounts.firstDispatch();
+            boolean fallback="PROVIDER_CONNECT_FAILED".equals(notSent.code()) && MusicAccounts.isSuno(task.provider())
+                && dispatch!=null && dispatch.aceLimit()>0
+                && accounts.eligibleForFirstDispatch(accounts.coolingQueues()).contains(MusicAccounts.ACE);
+            if(!fallback || !repository.fallbackUnaccepted(task.id(),token,attempt,now()))
+                finishUnaccepted(task.id(),token,notSent.code(),null);
             log(task.id(),"SUBMIT",notSent.code(),notSent);
         } catch (RuntimeException unknown) {
             if(!invoking){

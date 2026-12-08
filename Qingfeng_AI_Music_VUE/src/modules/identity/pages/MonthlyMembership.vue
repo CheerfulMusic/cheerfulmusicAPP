@@ -577,8 +577,10 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       </div>
       <p v-if="info?.paidUntil">{{ en ? 'Benefits until ' : '权益有效期至 ' }}{{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
     </div>
-    <p v-if="info?.nextPurchaseAt" role="status">
+    <p v-if="info?.nextPurchaseAt" role="status" data-testid="membership-period-reserved">
       {{ en ? 'You can start a new membership period from ' : '新的会员周期可开通时间 ' }}{{ new Date(info.nextPurchaseAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}
+      {{ en ? '. An existing period still reserves this time. If you have received a full refund, refresh the status or contact support to check the original order.' : '。原会员周期仍占用该时段。如已全额退款，请刷新状态或联系客服核对原订单。' }}
+      <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button>
     </p>
     <div v-if="info?.gift" class="gift-membership" role="status">
       <strong>{{ en ? 'Membership gift' : '后台赠送会员' }} · {{ label(info.gift.plan, labels) }}</strong>
@@ -711,7 +713,7 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       <p v-if="quoting" role="status">{{ en ? 'Confirming total including tax…' : '正在核对含税实付金额…' }}</p>
       <div class="membership-actions"><button type="button" :disabled="busy || quoting" @click="upgradeDialog?.close()">{{ en ? 'Not now' : '暂不升级' }}</button><button type="button" class="upgrade-pay" :disabled="busy || quoting || !upgradeQuote" @click="confirmUpgrade">{{ en ? 'Pay $' : '支付 $' }}{{ ((upgradeQuote?.amountMinor ?? upgradeOffer.amountMinor) / 100).toFixed(2) }}{{ en ? ' and upgrade' : ' 并升级' }}</button></div>
     </dialog>
-    <p v-if="!loading && !error && !canSubscribe && !info?.status && !info?.paidUntil && !info?.gift && !info?.wechatPendingOrderId" class="membership-unavailable">{{ en ? 'Subscriptions are currently unavailable. You can refresh to check again.' : '会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
+    <p v-if="!loading && !error && !canSubscribe && !info?.status && !info?.paidUntil && !info?.nextPurchaseAt && !info?.needsReview && !info?.upgrade?.needsReview && !info?.gift && !info?.wechatPendingOrderId" class="membership-unavailable">{{ en ? 'Subscriptions are currently unavailable. You can refresh to check again.' : '会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
     <p v-if="!loading && !annual && info?.pricing?.ready===false && info.provider!=='paypal' && !methodLocked" role="status" data-testid="pricing-unavailable">{{ en ? 'Card and Apple Pay subscriptions are temporarily unavailable. Choose another available payment method or refresh later.' : '银行卡及 Apple Pay 订阅暂未开放，请选择其他已开放的付款方式，或稍后刷新。' }}</p>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
     <div v-if="returning || info?.status || info?.paidUntil || info?.gift || error" class="membership-actions">

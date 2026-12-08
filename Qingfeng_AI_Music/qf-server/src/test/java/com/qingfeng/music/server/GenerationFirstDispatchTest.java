@@ -76,6 +76,16 @@ class GenerationFirstDispatchTest {
         verify(kie,never()).validate(any());
     }
 
+    @Test void allKieAccountsCoolingStillAllowANewRequestWhenAceIsReady() {
+        doThrow(new DomainException("MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE","offline")).when(kie).checkAdmission();
+        doThrow(new DomainException("MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE","offline")).when(second).checkAdmission();
+        doThrow(new DomainException("MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE","offline")).when(third).checkAdmission();
+        when(tasks.insertOrRead(any())).thenAnswer(call->call.getArgument(0));
+        assertEquals(MusicAccounts.UNASSIGNED,service(true).submit("owner","work","revision",UUID.randomUUID().toString()).provider());
+        doThrow(new DomainException("MUSIC_PROVIDER_COOLDOWN_UNAVAILABLE","offline")).when(ace).checkAdmission();
+        assertThrows(DomainException.class,()->service(true).submit("owner","work","revision",UUID.randomUUID().toString()));
+    }
+
     @Test void incompatibleAceInputIsRejectedBeforeEnqueue() {
         var service = service(true);
         doThrow(new DomainException("PROVIDER_INPUT_REJECTED","fixture")).when(ace).validate(any());
@@ -105,6 +115,39 @@ class GenerationFirstDispatchTest {
         var service = service(false);
         assertThrows(DomainException.class, () -> service.submit("owner","work","revision",UUID.randomUUID().toString()));
         verify(tasks,never()).insertOrRead(any());
+    }
+
+    @Test void aProvenUnsentConnectionFailureQueuesTheSameTaskForBoundedAceFallback() {
+        var task=new Task("task","work","revision",1,"request","title","lyrics","folk","kie-suno:b",GenerationStatus.QUEUED,NOW);
+        when(execution.claimUnassigned(anySet(),anyString(),any(),any()))
+            .thenReturn(Optional.of(new ExecutionRepository.Execution(task,null,null,0,0,0,"lease")));
+        when(execution.startSubmission("task","lease",NOW)).thenReturn(true);
+        when(execution.attempt("task","SUBMIT",NOW)).thenReturn("attempt");
+        when(second.submit(any(),eq("task"))).thenThrow(new MusicProvider.NotSubmitted("PROVIDER_CONNECT_FAILED"));
+        when(execution.fallbackUnaccepted("task","lease","attempt",NOW)).thenReturn(true);
+        try(var worker=new GenerationWorker(execution,primary(true),null,null,CLOCK,Duration.ofMinutes(2),1)) {
+            assertTrue(worker.runOnce(ExecutionRepository.Phase.SUBMIT));
+        }
+        var order=inOrder(execution);
+        order.verify(execution).finishAttempt("attempt","NOT_SENT","PROVIDER_CONNECT_FAILED",NOW);
+        order.verify(execution).fallbackUnaccepted("task","lease","attempt",NOW);
+        verify(execution,never()).failed(anyString(),anyString(),anyString(),any());
+        verify(execution,never()).deferUnaccepted(anyString(),anyString(),anyString(),any(),any());
+        verify(ace,never()).submit(any(),anyString()); // The next normal claim enforces the ACE cap.
+    }
+
+    @Test void anUncertainConnectionResultNeverSwitchesProvider() {
+        var task=new Task("task","work","revision",1,"request","title","lyrics","folk","kie-suno:b",GenerationStatus.QUEUED,NOW);
+        when(execution.claimUnassigned(anySet(),anyString(),any(),any()))
+            .thenReturn(Optional.of(new ExecutionRepository.Execution(task,null,null,0,0,0,"lease")));
+        when(execution.startSubmission("task","lease",NOW)).thenReturn(true);
+        when(second.submit(any(),eq("task"))).thenThrow(new IllegalStateException("response lost"));
+        try(var worker=new GenerationWorker(execution,primary(true),null,null,CLOCK,Duration.ofMinutes(2),1)) {
+            assertTrue(worker.runOnce(ExecutionRepository.Phase.SUBMIT));
+        }
+        verify(execution).unknown("task","lease","SUBMISSION_UNKNOWN",NOW);
+        verify(execution,never()).fallbackUnaccepted(anyString(),anyString(),anyString(),any());
+        verify(ace,never()).submit(any(),anyString());
     }
 
     @Test void aDrainingAccountStillUsesItsOriginalAdapterForReads() {
