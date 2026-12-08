@@ -69,8 +69,10 @@ class KieWorkerTest(unittest.TestCase):
         self.assertFalse(w.retained)
 
     def test_source_scope_is_six_non_schema_files(self):
+        self.assertEqual(operator.BASE,'5f6902a9d450c704a74a8c830d00e0ef48b9635f')
+        self.assertEqual(operator.API,operator.BASE)
         self.assertEqual(len(operator.CHANGES),6)
         self.assertFalse(any('/db/' in p or p.endswith('.sql') for p in operator.CHANGES))
-        self.assertEqual(operator.CANDIDATE,'52449a7c43f0e367da6c2a3ad3380d8e929e1425')
+        self.assertEqual(operator.CANDIDATE,'10c033ee1c021f7b9d226520c19fb742e3d3fec5')
 
 if __name__=='__main__':unittest.main()
