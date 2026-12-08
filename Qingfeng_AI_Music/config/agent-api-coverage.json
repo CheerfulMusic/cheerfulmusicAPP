@@ -117,11 +117,15 @@
       "source": "com/qingfeng/music/server/web/app/ImageModerationController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/image-reviews\")",
-        "@GetMapping"
+        "@GetMapping",
+        "@PostMapping(\"/{id}/retry\")",
+        "@PostMapping(\"/{id}/appeal\")"
       ],
       "mode": "native",
       "flows": [
-        "Read the signed-in creator's image moderation state for profile and release settings"
+        "Read the signed-in creator's image moderation state and safe feedback for profile and release settings",
+        "Retry the creator's saved candidate within the existing bounded attempt budget after explicit user action",
+        "Request one human appeal for the creator's retained rejected candidate; never approve an image automatically"
       ]
     },
     {

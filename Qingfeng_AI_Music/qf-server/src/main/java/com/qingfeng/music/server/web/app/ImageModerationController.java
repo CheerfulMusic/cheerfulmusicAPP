@@ -12,6 +12,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import jakarta.validation.constraints.Pattern;
 
 @RestController
 @Profile({"mysql", "test"})
@@ -23,7 +26,20 @@ class ImageModerationController {
 
     @GetMapping
     ResponseEntity<List<ImageModerationWorkflow.OwnerReview>> status(@AuthenticationPrincipal CreatorPrincipal creator,
-            @RequestParam(required = false) @Size(max = 36) String target) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(images.status(creator.id(), target));
+            @RequestParam(required = false) @Size(max = 36) String target,
+            @RequestParam(required = false) @Size(max = 36) String cover) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(images.status(creator.id(), target, cover));
+    }
+
+    @PostMapping("/{id}/retry")
+    ImageModerationWorkflow.OwnerReview retry(@AuthenticationPrincipal CreatorPrincipal creator,
+            @PathVariable @Pattern(regexp="[0-9a-fA-F-]{36}") String id) {
+        return images.retry(creator.id(), id);
+    }
+
+    @PostMapping("/{id}/appeal")
+    ImageModerationWorkflow.OwnerReview appeal(@AuthenticationPrincipal CreatorPrincipal creator,
+            @PathVariable @Pattern(regexp="[0-9a-fA-F-]{36}") String id) {
+        return images.appeal(creator.id(), id);
     }
 }

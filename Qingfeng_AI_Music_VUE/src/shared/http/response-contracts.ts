@@ -149,6 +149,10 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/image-reviews')return method==='GET'&&list(value,row=>obj(row)
    &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(row.kind))
    &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status)))
+ if(/^app\/image-reviews\/[\w-]+\/(?:retry|appeal)$/.test(path))return method==='POST'&&obj(value)&&text(value.id)
+   &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(value.kind))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(value.status))&&str(value.message)
+   &&typeof value.canRetry==='boolean'&&typeof value.canAppeal==='boolean'
  if(/^public\/discover\/songs\/[^/]+\/\d+$/.test(path))return method==='GET'&&obj(value)&&discoverSong(value.release)
    &&(value.durationSeconds===null||num(value.durationSeconds))&&str(value.lyrics)&&str(value.description)
    &&typeof value.signedIn==='boolean'&&typeof value.canEditDescription==='boolean'&&discoverLikes(value.likes)

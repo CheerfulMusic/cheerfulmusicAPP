@@ -41,13 +41,15 @@ public class CoverConfiguration {
  @Bean CoverService coverService(WorkApi works,CoverRepository repo,CoverFileStore files,MediaMapper media,UsageBudget budget,Environment env,ImageEditProvider provider,ImageResultDownloader downloader,
    org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue> queue,
    org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.ai.AiCapacity> settings,
-   org.springframework.beans.factory.ObjectProvider<CoverCapacityCallbacks> callbacks){
+   org.springframework.beans.factory.ObjectProvider<CoverCapacityCallbacks> callbacks,
+   org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.server.moderation.ImageModerationWorkflow> images){
   var service = new CoverService(works,repo,files,new MyBatisMediaRepository(media),provider,budget,downloader,env.getProperty("qingfeng.media.creator-capacity-bytes",Long.class,1073741824L));
   queue.ifAvailable(jobs -> service.withEditQueue((owner, work, key, source, prompt, insert) -> {
    var lane = com.qingfeng.music.infrastructure.persistence.ai.JdbcAiWorkQueue.Lane.COVER;
    jobs.submit(lane, owner, work, key, source + "\n" + prompt, settings.getObject().limits(lane), job -> insert.run());
   }));
   callbacks.ifAvailable(notifications -> service.withQueueCallback(notifications::url));
+  service.withImageReview((work,cover)->images.getObject().generatedStatus(work,cover));
   return service;
  }
  @Bean

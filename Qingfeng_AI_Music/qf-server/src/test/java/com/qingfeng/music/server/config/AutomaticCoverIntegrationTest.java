@@ -70,6 +70,26 @@ class AutomaticCoverIntegrationTest {
 
     record Fixture(String owner, String work, String task, String token, String asset) {}
 
+    @Test void automaticArtworkWaitsForModerationWithoutResubmittingOrConsumingArchiveRetries() throws Exception {
+        var song=fixture();complete(song);byte[] picture=image();
+        var submits=new AtomicInteger();var status=new java.util.concurrent.atomic.AtomicReference<>("PROCESSING");
+        covers.withImageReview((work,cover)->status.get());
+        try {
+            var runner=new AutomaticCoverConfiguration.Runner(jobs,prompt->{submits.incrementAndGet();return "https://example.test/art.jpg";},
+                    covers,url->new ByteArrayInputStream(picture),10000,(image,title)->true);
+            runner.run();runner.run();
+            assertEquals("COVER_ART_SAVING",state(song));
+            assertNull(covers.current(song.work()));
+            assertEquals(0,db.queryForObject("SELECT attempts FROM task_event_outbox WHERE topic='music.cover' AND event_key=?",Integer.class,song.task()));
+            status.set("APPROVED");
+            db.update("UPDATE task_event_outbox SET next_attempt_at=CURRENT_TIMESTAMP WHERE topic='music.cover' AND event_key=?",song.task());
+            runner.run();
+            assertEquals("COVER_DONE",state(song));
+            assertNotNull(covers.current(song.work()));
+            assertEquals(1,submits.get());
+        } finally { covers.withImageReview((work,cover)->"APPROVED"); }
+    }
+
     @Test void legacyTitleGetsOneDurableCorrectionAndNoSecondOverlay() throws Exception {
         var song=fixture();complete(song);
         var generations=new AtomicInteger();var corrections=new AtomicInteger();var checks=new AtomicInteger();

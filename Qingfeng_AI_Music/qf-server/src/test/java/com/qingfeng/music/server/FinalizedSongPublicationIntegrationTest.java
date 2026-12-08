@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 
 @ActiveProfiles("test")
 @Import(GenerationSubmissionIntegrationTest.Providers.class)
-@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql"},
+@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V88__image_review_recovery.sql"},
         statements = "CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))",
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {

@@ -241,6 +241,12 @@ public class AutomaticCoverConfiguration {
                 jobs.archiveFailed(job, false);
                 return;
             }
+            String review = covers.reviewStatus(job.work(), cover);
+            if (!"APPROVED".equals(review)) {
+                if ("REJECTED".equals(review) || "SUPERSEDED".equals(review)) jobs.archiveFailed(job, true);
+                else jobs.awaitImageReview(job);
+                return;
+            }
             if (artwork) {
                 jobs.finish(job, cover);
                 return;

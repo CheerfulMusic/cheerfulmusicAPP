@@ -8,6 +8,9 @@ vi.mock('../src/modules/works/api/covers', () => ({
   selectCover: api.select, loadCovers: api.load, editCover: vi.fn(), uploadCover: vi.fn(),
 }))
 vi.mock('../src/modules/works/api/detail', () => ({ getUsage: async () => ({}) }))
+vi.mock('../src/shared/http/image-reviews', async original => ({
+  ...await original<typeof import('../src/shared/http/image-reviews')>(), readImageReviews: async () => [],
+}))
 import CoverEditor from '../src/modules/works/components/CoverEditor.vue'
 
 const state = { currentCoverId: 'current', version: 4, assets: [], edits: [], aiAvailable: false }
