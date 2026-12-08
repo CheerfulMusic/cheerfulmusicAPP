@@ -38,22 +38,36 @@ class NewRegistrationRolloutTest {
     @Test void onlyExplicitAllowlistCanEnterAtZeroAndPauseOverridesIt() {
         when(values.get(KEY)).thenReturn(policy("open", 0, hash(23)));
         assertTrue(rollout.allows(hash(23)));
-        assertTrue(rollout.explicitlyAllows(hash(23)));
+        assertTrue(rollout.allowsGoogle(hash(23)));
         assertFalse(rollout.allows(hash(24)));
-        assertFalse(rollout.explicitlyAllows(hash(24)));
+        assertFalse(rollout.allowsGoogle(hash(24)));
         when(values.get(KEY)).thenReturn(policy("paused", 100, hash(23)));
         assertFalse(rollout.allows(hash(23)));
-        assertFalse(rollout.explicitlyAllows(hash(23)));
+        assertFalse(rollout.allowsGoogle(hash(23)));
         assertFalse(rollout.allows(hash(24)));
     }
 
-    @Test void explicitAdmissionDoesNotUseThePercentage() {
+    @Test void legacyGoogleAdmissionDoesNotUseTheEmailPercentage() {
         when(values.get(KEY)).thenReturn(policy("open", 100, ""));
         assertTrue(rollout.allows(hash(23)));
-        assertFalse(rollout.explicitlyAllows(hash(23)));
+        assertFalse(rollout.allowsGoogle(hash(23)));
         when(values.get(KEY)).thenReturn(policy("open", 100, hash(24)));
-        assertFalse(rollout.explicitlyAllows(hash(23)));
-        assertTrue(rollout.explicitlyAllows(hash(24)));
+        assertFalse(rollout.allowsGoogle(hash(23)));
+        assertTrue(rollout.allowsGoogle(hash(24)));
+    }
+
+    @Test void googleAndEmailPercentagesExpandIndependentlyOnBothNodes() {
+        var peer = new NewRegistrationRollout(redis);
+        when(values.get(KEY)).thenReturn("v2|open|100|" + REVISION + "||0");
+        assertTrue(rollout.allows(hash(75)));
+        assertFalse(peer.allowsGoogle(hash(75)));
+        when(values.get(KEY)).thenReturn("v2|open|5|" + REVISION + "||100");
+        assertFalse(rollout.allows(hash(75)));
+        assertTrue(peer.allowsGoogle(hash(75)));
+        assertFalse(peer.explicitlyAllows(hash(75)));
+        when(values.get(KEY)).thenReturn("v2|open|100|" + REVISION + "||101");
+        assertFalse(rollout.allows(hash(75)));
+        assertFalse(peer.allowsGoogle(hash(75)));
     }
 
     @Test void missingMalformedAndUnavailablePreferencesFailClosed() {
@@ -62,14 +76,14 @@ class NewRegistrationRolloutTest {
             policy("open", 100, hash(1) + "," + hash(1)), policy("open", 100, "a".repeat(17000))}) {
             when(values.get(KEY)).thenReturn(invalid);
             assertFalse(rollout.allows(hash(1)));
-            assertFalse(rollout.explicitlyAllows(hash(1)));
+            assertFalse(rollout.allowsGoogle(hash(1)));
         }
         when(values.get(KEY)).thenThrow(new QueryTimeoutException("timed out"));
         assertFalse(rollout.allows(hash(1)));
-        assertFalse(rollout.explicitlyAllows(hash(1)));
+        assertFalse(rollout.allowsGoogle(hash(1)));
         clearInvocations(values);
         assertFalse(rollout.allows("person@example.com"));
-        assertFalse(rollout.explicitlyAllows("person@example.com"));
+        assertFalse(rollout.allowsGoogle("person@example.com"));
         verifyNoInteractions(values);
     }
 
