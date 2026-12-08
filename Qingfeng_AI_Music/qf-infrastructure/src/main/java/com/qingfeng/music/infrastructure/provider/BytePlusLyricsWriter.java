@@ -138,6 +138,12 @@ public final class BytePlusLyricsWriter implements LyricsWriter {
         });
     }
 
+    @Override public String correctMixedLanguage(SectionRepair repair) {
+        String body = request(LyricsLanguageRepair.instructions(),
+            json.writeValueAsString(LyricsLanguageRepair.material(repair)), 8000, null, null);
+        return LyricsLanguageRepair.post(client, endpoint, key, body, repair, this::outputText);
+    }
+
     private String request(String system, String material, int maxTokens, String schemaName, Map<String, Object> schema) {
         // Plain Chat plus local validation avoids depending on optional structured-output capabilities.
         if (schema != null) system += "\n\nReturn a single JSON object matching this output contract (" + schemaName + ").\nJSON Schema:\n"

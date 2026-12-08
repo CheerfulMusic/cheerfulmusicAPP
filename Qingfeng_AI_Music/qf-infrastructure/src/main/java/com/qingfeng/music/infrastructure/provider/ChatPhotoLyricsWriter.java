@@ -188,6 +188,12 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
         return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText);
     }
 
+    @Override public String correctMixedLanguage(LyricsWriter.SectionRepair request) {
+        String body = requestBody(LyricsLanguageRepair.instructions(),
+            json.writeValueAsString(LyricsLanguageRepair.material(request)), 4000, false);
+        return LyricsLanguageRepair.post(client, endpoint, key, body, request, this::outputText);
+    }
+
     private String requestBody(String prompt, Object content, int maxTokens, boolean structured) {
         var input = new LinkedHashMap<String, Object>(Map.of("model", model, "messages", List.of(
             Map.of("role", "system", "content", prompt), Map.of("role", "user", "content", content)),

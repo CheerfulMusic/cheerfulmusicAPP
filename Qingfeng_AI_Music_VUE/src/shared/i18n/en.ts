@@ -49,6 +49,7 @@ export const english: Record<string, string> = {
   '第 {page} 页，共 {total} 条': 'Page {page} · {total} records',
   '复制失败，请选中记录编号手动复制。': 'Copy failed. Select and copy the record ID manually.',
   '这里只展示实际积分账本记录；免费操作不会产生扣分记录。历史记录无法确认用途时，显示为历史积分消费。': 'Only recorded credit transactions appear here. Free actions do not create charges. Older charges with no identifiable activity appear as historical spending.',
+  '中英混合歌词自动纠正后仍未达标，已有内容已保留，本次扣除的积分会退回。': 'The bilingual lyrics still did not meet the requirements after correction. Your existing work is preserved, and credits charged for this attempt will be refunded.',
   '此版本已发布到广场，请先设为私密再修改歌名。': 'Make this version private before renaming it.',
   '让这首歌，有自己的旋律': 'Give your song a melody',
   '准备好写成歌词了吗？': 'Ready to turn your idea into lyrics?',
