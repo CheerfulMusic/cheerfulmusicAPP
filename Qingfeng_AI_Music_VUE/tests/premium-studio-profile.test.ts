@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import { existsSync } from 'node:fs'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import PremiumStudioDialog from '../src/modules/works/components/PremiumStudioDialog.vue'
 import { setLocale } from '../src/shared/i18n'
+
+afterEach(() => vi.restoreAllMocks())
 
 it.each([
   { locale: 'en', chinese: 'Chinese PDF', english: 'English PDF', chineseName: 'in Chinese', englishName: 'in English' },
@@ -56,6 +58,8 @@ it.each([
     expect(basic.findAll('.premium-features > span').map(feature => feature.text())).toEqual(features)
 
     await basic.get('input').setValue(true)
+    expect(wrapper.find('a[href^="mailto:"]').exists()).toBe(false)
+    await wrapper.get('.premium-summary button').trigger('click')
     const href = wrapper.get('a.premium-primary').attributes('href') ?? ''
     expect(href).toMatch(/^mailto:/)
     const email = new URL(href)
@@ -66,4 +70,87 @@ it.each([
   } finally {
     wrapper.unmount()
   }
+})
+
+it.each(['zh-CN', 'en'] as const)('previews each plan and preserves Unicode and reserved characters with CRLF in %s', async locale => {
+  setLocale(locale)
+  const title = '雨后 & New York + 100% #?= 🎵\r\nBcc: not-a-header'
+  const wrapper = mount(PremiumStudioDialog, {
+    props: { open: true, title }, global: { plugins: [createPinia()] }, attachTo: document.body,
+  })
+  try {
+    expect(wrapper.get('.premium-summary button').attributes()).toHaveProperty('disabled')
+    for (const [index, price] of ['US$999', 'US$4,000', 'US$20,000'].entries()) {
+      await wrapper.findAll('.premium-plan input')[index]!.setValue(true)
+      await wrapper.get('.premium-summary button').trigger('click')
+      expect(document.activeElement).toBe(wrapper.get('.premium-email .premium-back').element)
+      const href = wrapper.get('a.premium-primary').attributes('href')!
+      const email = new URL(href)
+      const subject = (wrapper.get('#premium-email-subject').element as HTMLInputElement).value
+      const body = (wrapper.get('#premium-email-body').element as HTMLTextAreaElement).value
+      expect(email.pathname).toBe('labelmanager@cheerfulmusic.co.uk')
+      expect(Array.from(email.searchParams.keys())).toEqual(['subject', 'body'])
+      expect(email.hash).toBe('')
+      expect(email.searchParams.get('subject')).toBe(subject)
+      expect(subject).toContain(title.replace(/[\r\n]+/g, ' '))
+      expect(subject).not.toMatch(/[\r\n]/)
+      expect(email.searchParams.get('body')).toBe(body.replace(/\r\n|\r|\n/g, '\r\n'))
+      expect(body).toContain(title.replace(/\r\n/g, '\n'))
+      expect(body).toContain(price)
+      expect(href).toContain('%0D%0A')
+      expect(href).not.toMatch(/(?<!%0D)%0A/)
+      expect(href).not.toContain('%25E')
+      await wrapper.get('dialog').trigger('cancel')
+      expect(wrapper.find('.premium-email').exists()).toBe(false)
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect(document.activeElement).toBe(wrapper.get('.premium-summary button').element)
+    }
+    await wrapper.setProps({ open: false })
+    await wrapper.setProps({ open: true })
+    expect(wrapper.find('.premium-email').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('copies plain text and selects each field for manual copying when clipboard permission is denied', async () => {
+  setLocale('zh-CN')
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+  const wrapper = mount(PremiumStudioDialog, {
+    props: { open: true, title: '晚风 & You 🎵' }, global: { plugins: [createPinia()] }, attachTo: document.body,
+  })
+  try {
+    await wrapper.get('.premium-plan input').setValue(true)
+    await wrapper.get('.premium-summary button').trigger('click')
+    const fields = wrapper.findAll('.premium-email-field')
+    for (const field of fields) {
+      const input = field.get('input, textarea').element as HTMLInputElement | HTMLTextAreaElement
+      await field.get('button').trigger('click')
+      await flushPromises()
+      expect(copy).toHaveBeenLastCalledWith(input.value)
+      expect(wrapper.get('[role="status"]').text()).toContain('已复制')
+      copy.mockRejectedValueOnce(new DOMException('Not allowed', 'NotAllowedError'))
+      await field.get('button').trigger('click')
+      await flushPromises()
+      expect(document.activeElement).toBe(input)
+      expect(input.selectionStart).toBe(0)
+      expect(input.selectionEnd).toBe(input.value.length)
+      expect(wrapper.get('[role="status"]').text()).toContain('手动复制')
+    }
+  } finally { wrapper.unmount() }
+})
+
+it('reveals the body for manual copying when the existing copy-brief shortcut has no clipboard API', async () => {
+  setLocale('en')
+  vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(undefined as unknown as Clipboard)
+  const wrapper = mount(PremiumStudioDialog, {
+    props: { open: true }, global: { plugins: [createPinia()] }, attachTo: document.body,
+  })
+  try {
+    await wrapper.get('.premium-plan input').setValue(true)
+    await wrapper.get('.premium-contact button').trigger('click')
+    await flushPromises()
+    const body = wrapper.get('#premium-email-body').element as HTMLTextAreaElement
+    expect(document.activeElement).toBe(body)
+    expect(body.selectionEnd).toBe(body.value.length)
+    expect(wrapper.get('[role="status"]').text()).toContain('Could not copy automatically')
+  } finally { wrapper.unmount() }
 })
