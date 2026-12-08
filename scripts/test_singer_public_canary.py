@@ -69,6 +69,28 @@ class CanaryTests(unittest.TestCase):
         self.assertIn('ordersOpen', record['steps'])
         self.assertNotIn('ordersClosed', record['steps'])
 
+    def test_open_sales_refreshes_cold_pricing_instead_of_rejecting_stripe_channels(self):
+        path = '/api/app/stripe/membership'
+        opened = [dict(method, enabled=True) for method in METHODS]
+        monthly = [dict(method, enabled=method['id'] in ('paypal', 'wechat_pay')) for method in METHODS]
+        annual = [dict(method, enabled=method['id'] == 'paypal') for method in METHODS[:3]]
+        initial = dict(available=True, annualAvailable=True, paymentMethods=monthly, annualPaymentMethods=annual,
+                       pricing={'needsCheck': True}, annualPricing={'needsCheck': True})
+        after_monthly = dict(initial, pricing={'needsCheck': False}, paymentMethods=opened)
+        ready = dict(after_monthly, annualPricing={'needsCheck': False}, annualPaymentMethods=opened[:3])
+        requests = []
+
+        def fetch(url, method='GET', body=None):
+            requests.append((url, method, body))
+            return {path: initial, path + '/pricing/check': after_monthly, path + '/pricing/check?annual=true': ready}[url]
+
+        self.assertEqual(probe.purchase_controls(fetch, True)['orderWrites'], 0)
+        self.assertEqual(requests, [(path, 'GET', None), (path + '/pricing/check', 'POST', {}),
+                                    (path + '/pricing/check?annual=true', 'POST', {})])
+        ready['annualPaymentMethods'] = annual
+        with self.assertRaisesRegex(probe.Stop, 'annualPaymentMethods:apple_pay,card$'):
+            probe.purchase_controls(fetch, True)
+
     def test_confirmation_cannot_change_amount_or_add_actions(self):
         ident=str(uuid.uuid4())
         def quote(items, total):
