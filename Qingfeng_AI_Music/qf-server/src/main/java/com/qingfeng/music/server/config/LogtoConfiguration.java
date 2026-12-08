@@ -91,7 +91,8 @@ public class LogtoConfiguration {
             env.getRequiredProperty(ROUTING+"cloud-management-state-key")),
             env.getProperty(ROUTING+"cloud-management-requests-per-second",Integer.class,12),
             env.getProperty(ROUTING+"cloud-management-burst",Integer.class,80),
-            env.getProperty(ROUTING+"cloud-management-max-wait-ms",Integer.class,750));
+            env.getProperty(ROUTING+"cloud-management-max-wait-ms",Integer.class,750),
+            env.getProperty(ROUTING+"cloud-management-batch-email-lookups",Boolean.class,false));
     }
 
     private LogtoAccountRouter.Directory directory(Environment env,String source,String issuer,boolean cloud,

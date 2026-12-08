@@ -26,6 +26,7 @@ const nativeStatus = ref<NativeLoginStatus>(), busy = ref(false), sending = ref(
 const error = ref(''), notice = ref(''), fieldError = ref<Field>(''), sentCodeKey = ref('')
 const now = ref(Date.now()), resendAt = ref<Record<string, number>>({})
 let ticker: ReturnType<typeof setInterval> | undefined
+let cancelDirectoryDelay: (() => void) | undefined
 let epoch = 0, returnFocus: HTMLElement | null = null
 const countries = computed(() => countryOptions(locale.value))
 const selectedCallingCode = computed(() => callingCode(country.value))
@@ -57,7 +58,8 @@ const title = computed(() => emailMode.value === 'reset' && needsPassword.value 
   : summitLogin.value ? '登录纽约 AI 峰会' : '欢迎来到 Cheerful Music')
 
 // Editing or closing the dialog clears the typed code. The server keeps the last issued challenge.
-watch(codeKey, () => { code.value = '' })
+watch(codeKey, () => { code.value = ''; cancelDirectoryDelay?.() })
+watch([code, password], () => cancelDirectoryDelay?.())
 watch(loginDialogOpen, async open => {
   if (!open) { if (dialog.value?.open) dialog.value.close(); return }
   returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -74,7 +76,7 @@ watch(loginDialogOpen, async open => {
   void loadGoogleStatus(version)
 }, { immediate: true })
 watch(() => route.fullPath, () => { if (loginDialogOpen.value) hideLoginDialog() })
-onBeforeUnmount(() => { epoch++; if (ticker) clearInterval(ticker) })
+onBeforeUnmount(() => { epoch++; cancelDirectoryDelay?.(); if (ticker) clearInterval(ticker) })
 
 function currentDialog(version: number) { return version === epoch && loginDialogOpen.value }
 async function loadNativeStatus(version: number) {
@@ -109,6 +111,7 @@ function retryStatus() {
 function close() { hideLoginDialog() }
 function onClosed() {
   epoch++
+  cancelDirectoryDelay?.()
   if (ticker) { clearInterval(ticker); ticker = undefined }
   password.value = ''; code.value = ''; email.value = ''; phone.value = ''
   error.value = ''; notice.value = ''; fieldError.value = ''
@@ -142,25 +145,52 @@ function checkIdentifier() {
   invalid(method.value === 'phone' ? '请选择国家或地区，并输入有效的手机号。' : '请输入有效的电子邮箱地址。', 'identifier')
   return false
 }
-function showFailure(failure: unknown) {
+function isDirectoryBusy(failure: unknown): failure is ApiError & { status: 429, code: 'LOGIN_DIRECTORY_BUSY' } {
+  return failure instanceof ApiError && failure.status === 429 && failure.code === 'LOGIN_DIRECTORY_BUSY'
+}
+async function retryDirectory<T>(request: () => Promise<T>, isCurrent: () => boolean): Promise<T> {
+  const deadline = Date.now() + 20_000
+  for (let retries = 0; ; retries++) {
+    try { return await request() }
+    catch (failure) {
+      if (!isDirectoryBusy(failure) || retries === 6 || !isCurrent()) throw failure
+      const delay = Math.max(2, failure.retryAfter ?? 2) * 1000 + Math.floor(Math.random() * 301)
+      if (Date.now() + delay > deadline) throw failure
+      notice.value = '登录请求较多，正在排队，请稍候。'
+      const waited = await new Promise<boolean>(resolve => {
+        const timer = setTimeout(() => resolve(true), delay)
+        cancelDirectoryDelay = () => { clearTimeout(timer); notice.value = ''; resolve(false) }
+      })
+      cancelDirectoryDelay = undefined
+      if (!waited || !isCurrent() || Date.now() > deadline) throw failure
+    }
+  }
+}
+function showFailure(failure: unknown, requestingCode = false) {
   const api = failure instanceof ApiError ? failure : undefined
+  notice.value = ''
   error.value = api?.code === 'LOGIN_REGION_UNAVAILABLE' ? regionMessage.value : nativeLoginError(api?.code, api?.status)
   if (api?.code === 'LOGIN_FLOW_EXPIRED') { code.value = ''; sentCodeKey.value = '' }
-  if (api?.status === 429 && codeKey.value) resendAt.value = { ...resendAt.value, [codeKey.value]: Date.now() + (api.retryAfter || 60) * 1000 }
+  if (api?.status === 429 && codeKey.value && (requestingCode || !isDirectoryBusy(api))) {
+    now.value = Date.now()
+    resendAt.value = { ...resendAt.value, [codeKey.value]: now.value + (api.retryAfter || 60) * 1000 }
+  }
 }
 async function sendCode() {
   if (locked.value || remaining.value || !channelReady.value || !checkIdentifier()) return
   const version = epoch, key = codeKey.value, identifier = normalizedIdentifier.value
+  const channel = method.value, purpose = codePurpose.value
+  const isCurrent = () => currentDialog(version) && dialog.value?.open === true && key === codeKey.value
   sending.value = true; error.value = ''; notice.value = ''
   try {
-    const result = await sendLoginCode(method.value, identifier, codePurpose.value)
+    const result = await retryDirectory(() => sendLoginCode(channel, identifier, purpose), isCurrent)
     resendAt.value = { ...resendAt.value, [key]: Date.now() + Math.max(1, result.resendAfter) * 1000 }
     now.value = Date.now()
     sentCodeKey.value = key
-    if (!currentDialog(version) || key !== codeKey.value) return
-    notice.value = method.value === 'phone' ? '验证码已发送，请查收短信。' : '验证码已发送，请查收邮箱（包括垃圾邮件）。'
+    if (!isCurrent()) return
+    notice.value = channel === 'phone' ? '验证码已发送，请查收短信。' : '验证码已发送，请查收邮箱（包括垃圾邮件）。'
     await nextTick(); form.value?.querySelector<HTMLInputElement>('#login-code')?.focus()
-  } catch (failure) { if (version === epoch && loginDialogOpen.value) showFailure(failure) }
+  } catch (failure) { if (isCurrent()) showFailure(failure, true) }
   finally { sending.value = false }
 }
 async function refreshAccountAfterSessionChange() {
@@ -182,25 +212,38 @@ async function submit() {
       invalid('密码长度须为8至128位。', 'password'); return
     }
   }
-  const version = epoch, identifier = normalizedIdentifier.value
+  const version = epoch, identifier = normalizedIdentifier.value, key = codeKey.value
+  const verificationCode = code.value.trim(), submittedPassword = password.value
+  const isCurrent = () => currentDialog(version) && dialog.value?.open === true && key === codeKey.value &&
+    verificationCode === code.value.trim() && submittedPassword === password.value
+  let keepPassword = false
   busy.value = true; error.value = ''; notice.value = ''
   try {
-    if (method.value === 'phone') await signInWithPhone(identifier, code.value.trim())
-    else if (emailUsesCode.value) await signInWithEmailCode(identifier, code.value.trim())
+    if (method.value === 'phone') await retryDirectory(() => signInWithPhone(identifier, verificationCode), isCurrent)
+    else if (emailUsesCode.value) await retryDirectory(() => signInWithEmailCode(identifier, verificationCode), isCurrent)
     else if (emailMode.value === 'reset') {
       await resetEmailPassword(identifier, password.value, code.value.trim())
       sentCodeKey.value = ''
       await refreshAccountAfterSessionChange()
       if (version === epoch && loginDialogOpen.value) { emailMode.value = 'sign-in'; clearSensitive(); notice.value = '密码已重设，请使用新密码登录。' }
       return
-    } else if (emailMode.value === 'register') await registerWithEmail(identifier, password.value, code.value.trim())
+    } else if (emailMode.value === 'register') {
+      await retryDirectory(() => registerWithEmail(identifier, submittedPassword, verificationCode), isCurrent)
+    }
     else await signInWithEmail(identifier, password.value)
     sentCodeKey.value = ''
     // The session cookie has already changed. Refresh shared state even if the dialog was closed meanwhile.
     await refreshAccountAfterSessionChange()
     if (version === epoch && loginDialogOpen.value) close()
-  } catch (failure) { if (version === epoch && loginDialogOpen.value) showFailure(failure) }
-  finally { busy.value = false; password.value = '' }
+  } catch (failure) {
+    if (isCurrent()) {
+      keepPassword = isDirectoryBusy(failure)
+      showFailure(failure)
+    }
+  } finally {
+    busy.value = false
+    if (version === epoch && !keepPassword) password.value = ''
+  }
 }
 async function continueWithGoogle() {
   if (locked.value || googleLoading.value || !googleReady.value) return

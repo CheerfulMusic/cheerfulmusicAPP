@@ -109,6 +109,19 @@ class SharedLoginStateRedisTest {
         assertNull(a.find(purpose,subject,current,true));
     }
 
+    @Test void directoryProbesShareAnIpBudgetWithoutSpendingCodeQuotas() {
+        var policy=new LoginTrafficPolicy(100,100,100,2,100,10000,10000);
+        var a=NativeLoginRateLimiter.shared(policy,connect());
+        var b=NativeLoginRateLimiter.shared(policy,connect());
+        String ip=UUID.randomUUID().toString(),recipient=UUID.randomUUID()+"@example.org";
+
+        a.acquireRoutedCodeRequest(ip,true);
+        b.acquireRoutedCodeRequest(ip,true);
+        assertThrows(NativeLoginRateLimiter.Limited.class,()->b.acquireRoutedCodeRequest(ip,true));
+        b.acquire(ip,recipient,true);
+        assertThrows(NativeLoginRateLimiter.Limited.class,()->a.acquire(ip,recipient,true));
+    }
+
     @Test void recipientCooldownAndVerificationLimitsHoldAcrossIndependentClients() {
         var policy=new LoginTrafficPolicy(100,100,100,1000,1000,10000,10000);
         var a=NativeLoginRateLimiter.shared(policy,connect());var b=NativeLoginRateLimiter.shared(policy,connect());
