@@ -41,6 +41,15 @@ public class LogtoIdentityService {
             && (browser.equals(owner) || identity.mayClaimGuestWorks(browser));
     }
 
+    boolean hasRecentOwnerSession(String token,String browser,String owner) {
+        if(token==null || owner==null || !owner.equals(browser) || identity.resolve(token).filter(owner::equals).isEmpty())return false;
+        // QF sessions use a fixed 30-day lifetime. Cap this sensitive operation to a newly issued owner session.
+        var latest=Instant.now().plus(30,ChronoUnit.DAYS);
+        var earliest=latest.minus(10,ChronoUnit.MINUTES);
+        return !db.query("SELECT creator_id FROM creator_session WHERE token_hash=? AND creator_id=? AND expires_at>=? AND expires_at<=?",
+            (row,n)->row.getString(1),hash(token),owner,Timestamp.from(earliest),Timestamp.from(latest)).isEmpty();
+    }
+
     public record Profile(String email, String phoneMasked, String name) {}
 
     public Optional<Profile> profile(String creator) {

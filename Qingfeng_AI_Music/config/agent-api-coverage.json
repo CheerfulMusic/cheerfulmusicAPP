@@ -1104,6 +1104,7 @@
         "@PostMapping(\"/phone/bind\")",
         "@PostMapping(\"/email/sign-in\")",
         "@PostMapping(\"/migration\")",
+        "@GetMapping(\"/google/link\")",
         "@PostMapping(\"/google/link\")"
       ],
       "mode": "native",

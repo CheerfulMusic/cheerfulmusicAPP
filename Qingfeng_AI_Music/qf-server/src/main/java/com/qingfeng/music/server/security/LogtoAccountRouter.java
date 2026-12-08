@@ -185,7 +185,10 @@ public final class LogtoAccountRouter {
                     || !historicalGoogleEmpty(historicGoogle))throw error;
                 requireGoogleLinkOwner(locator,choice,false);
                 requireNoLegacyGoogle(choice.owner(),subject);
-                throw new GoogleLinkRequired(new GoogleLinkProof(locator,choice,subject,verification,flow.snapshot(),System.currentTimeMillis()));
+                var proof=new GoogleLinkProof(locator,choice,subject,verification,flow.snapshot(),System.currentTimeMillis());
+                if(identities.hasRecentOwnerSession(token,browser,choice.owner()))
+                    return finishGoogleLink(proof,flow,token,browser,true);
+                throw new GoogleLinkRequired(proof);
             }
             return withGoogleSubjectLock(subject,claim->{
                 if(!historicalGoogleEmpty(cloud.google(subject)))throw failure(Kind.REVIEW);
@@ -209,19 +212,29 @@ public final class LogtoAccountRouter {
     }
 
     public IdentityApi.Session finishGoogleLink(GoogleLinkProof proof,LogtoNativeClient.Interaction flow,String token,String browser) {
+        return finishGoogleLink(proof,flow,token,browser,false);
+    }
+
+    private IdentityApi.Session finishGoogleLink(GoogleLinkProof proof,LogtoNativeClient.Interaction flow,String token,String browser,
+                                                  boolean authenticatedOwner) {
         validateGoogleLink(proof);
-        if(browser==null || !proof.flow().state().equals(flow.snapshot().state())
-            || !identities.mayLinkGoogle(token,browser,proof.choice().owner()))
+        String owner=proof.choice().owner();
+        if(browser==null || !proof.flow().state().equals(flow.snapshot().state()) || !identities.mayLinkGoogle(token,browser,owner))
             throw failure(Kind.REVIEW);
-        String identified=localClient.identifiedSignInSubject(flow);
-        if(!proof.choice().subjectHash().equals(subjectHash(localIssuer,identified)))throw failure(Kind.REVIEW);
         return withGoogleSubjectLock(proof.googleSubject(),claim->tx.execute(status->{
             requireGoogleLinkOwner(proof.locator(),proof.choice(),true);
             requireNoLegacyGoogle(proof.choice().owner(),proof.googleSubject());
             if(!historicalGoogleEmpty(cloud.google(proof.googleSubject())))throw failure(Kind.REVIEW);
+            if(authenticatedOwner) {
+                if(!identities.hasRecentOwnerSession(token,browser,owner))throw failure(Kind.REVIEW);
+                localClient.identifyRelatedGoogle(flow,proof.socialVerification());
+            }
+            String identified=localClient.identifiedSignInSubject(flow);
+            if(!proof.choice().subjectHash().equals(subjectHash(localIssuer,identified)))throw failure(Kind.REVIEW);
             GoogleLinkStatus link=googleLinkStatus(proof,identified);
-            if(!identities.mayLinkGoogle(token,browser,proof.choice().owner()))throw failure(Kind.REVIEW);
-            if(link==GoogleLinkStatus.EMPTY) {
+            if(!identities.mayLinkGoogle(token,browser,owner)
+                || (authenticatedOwner && !identities.hasRecentOwnerSession(token,browser,owner)))throw failure(Kind.REVIEW);
+            if(link==GoogleLinkStatus.EMPTY && !authenticatedOwner) {
                 localClient.stageGoogleLink(flow,proof.socialVerification());
                 if(googleLinkStatus(proof,identified)!=GoogleLinkStatus.EMPTY)throw failure(Kind.REVIEW);
             }

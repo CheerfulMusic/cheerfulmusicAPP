@@ -25,7 +25,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
             "/api/public/events", "/api/app/analytics/access", "/api/app/analytics/summary");
     private static final String GOOGLE_CALLBACK = "/api/public/auth/google/callback";
     private static final Set<String> SUMMIT_LOGIN_GET = Set.of(
-            "/api/public/csrf", "/api/public/auth/native/status", "/api/public/auth/google/status", GOOGLE_CALLBACK,
+            "/api/public/csrf", "/api/public/auth/native/status", "/api/public/auth/native/google/link", "/api/public/auth/google/status", GOOGLE_CALLBACK,
             "/api/public/auth/logto/status", "/api/public/auth/logto/callback");
     private static final Set<String> SUMMIT_LOGIN_POST = Set.of(
             "/api/public/session", "/api/public/auth/google/start", "/api/public/auth/logto/start",

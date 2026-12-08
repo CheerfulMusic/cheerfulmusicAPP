@@ -132,6 +132,43 @@ class GoogleExistingAccountLinkTest {
         verify(client,never()).complete(any());
     }
 
+    @Test void aRecentOriginalOwnerCanLinkWithGoogleWithoutAnotherEmailCode() {
+        when(identities.hasRecentOwnerSession(SESSION,OWNER,OWNER)).thenReturn(true);
+        when(identities.mayLinkGoogle(SESSION,OWNER,OWNER)).thenReturn(true);
+        var committed=new AtomicBoolean();
+        when(local.googleLinkStatus(locator,NATIVE,GOOGLE)).thenAnswer(call->committed.get()
+            ?LogtoAccountRouter.GoogleLinkStatus.LINKED:LogtoAccountRouter.GoogleLinkStatus.EMPTY);
+        when(local.google(GOOGLE)).thenAnswer(call->LogtoAccountRouter.Lookup.complete(committed.get()?Set.of(NATIVE):Set.of()));
+        when(client.complete(flow)).thenAnswer(call->{
+            committed.set(true);
+            return new LogtoNativeClient.VerifiedUser(NATIVE,EMAIL,null,null);
+        });
+        when(identities.signInRouted(SESSION,OWNER,LOCAL,NATIVE,EMAIL,null,null,false,false))
+            .thenReturn(new IdentityApi.Session("owner-session",OWNER));
+        var signed=router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",true);
+        assertEquals(OWNER,signed.creatorId());
+        verify(client).identifyRelatedGoogle(flow,"google-verification");
+        verify(client,never()).sendCode(any(),anyString(),anyString(),anyString());
+        verify(client,never()).stageGoogleLink(any(),anyString());
+        verify(client,never()).switchToRegister(any());
+        verify(identities).signInRouted(SESSION,OWNER,LOCAL,NATIVE,EMAIL,null,null,false,false);
+    }
+
+    @Test void matchingEmailWithAnAnonymousSessionStillRequiresIndependentVerification() {
+        assertThrows(LogtoAccountRouter.GoogleLinkRequired.class,()->signIn(true));
+        verify(client,never()).identifyRelatedGoogle(any(),anyString());
+        verify(client,never()).complete(any());
+    }
+
+    @Test void mismatchedRelatedSubjectCannotBeSubmittedEvenWithRecentOwnerSession() {
+        when(identities.hasRecentOwnerSession(SESSION,OWNER,OWNER)).thenReturn(true);
+        when(identities.mayLinkGoogle(SESSION,OWNER,OWNER)).thenReturn(true);
+        when(client.identifiedSignInSubject(flow)).thenReturn("different-local-subject");
+        assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,OWNER,GOOGLE,EMAIL,"proof","google-connector",true));
+        verify(client,never()).complete(any());
+        verify(client,never()).stageGoogleLink(any(),anyString());
+    }
+
     private IdentityApi.Session signIn(boolean link) {
         return router.signInWithGoogle(SESSION,BROWSER,GOOGLE,EMAIL,"proof","google-connector",link);
     }

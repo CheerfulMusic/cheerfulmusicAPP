@@ -268,6 +268,11 @@ public class NativeAuthController {
         return finishCode(channel,value,input.code,"migration",request,response);
     }
 
+    @GetMapping("/google/link") public ResponseEntity<Map<String,Object>> pendingGoogleLink(HttpServletRequest request) {
+        boundCreator(request);
+        return ok(Map.of("email",requireGoogleLink(request,null,null).locator().value()));
+    }
+
     @PostMapping("/google/link") public ResponseEntity<Map<String,Object>> linkGoogle(@RequestBody Credentials input,
             HttpServletRequest request,HttpServletResponse response){
         String value=LogtoAccountRouter.Locator.of("email",email(input.email)).value();
