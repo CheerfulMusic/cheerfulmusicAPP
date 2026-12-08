@@ -52,6 +52,18 @@ it('keeps unfinished recordings out of distribution until finalized', async () =
   } finally { view.unmount() }
 })
 
+it('renames a finalized recording until its Discover title is locked', async () => {
+  const { view } = await result()
+  try {
+    await view.get('.song-rename-button').trigger('click')
+    await view.get('#result-title-input').setValue('新的歌名')
+    await view.get('.song-title-form').trigger('submit')
+    expect(view.props('renameSong')).toHaveBeenCalledExactlyOnceWith('新的歌名')
+    await view.setProps({ asset: { ...recording, finalizedTitle: '新的歌名', discoverTitleLocked: true } })
+    expect(view.find('.song-rename-button').exists()).toBe(false)
+  } finally { view.unmount() }
+})
+
 it('uses translated compact copy and hides distribution for imported audio', async () => {
   setLocale('en')
   const { view } = await result()

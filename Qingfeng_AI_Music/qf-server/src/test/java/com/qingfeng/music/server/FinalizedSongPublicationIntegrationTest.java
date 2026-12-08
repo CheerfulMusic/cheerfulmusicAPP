@@ -99,6 +99,26 @@ class FinalizedSongPublicationIntegrationTest {
         assertEquals("Test title", media.get(song.owner(), song.work().id(), v1.id()).finalizedTitle());
     }
 
+    @Test void renamesAFinalizedRecordingUntilFirstDiscoverPublication() throws Exception {
+        var song = song();
+        var recording = recording(song);
+        var work = song.work().id();
+        var original = publications.finalizePrivately(song.owner(), work, recording.id(),
+                recording.versionNumber(), song.work().version(), "Original title");
+        assertFalse(original.discoverTitleLocked());
+        var renamed = publications.rename(song.owner(), work, recording.id(), "Original title", " New title ");
+        assertEquals("New title", renamed.finalizedTitle());
+        assertEquals("SONG_FINALIZATION_CONFLICT", assertThrows(DomainException.class, () ->
+                publications.rename(song.owner(), work, recording.id(), "Original title", "Stale title")).code());
+        publications.confirm(song.owner(), work, recording.id(), recording.versionNumber(),
+                song.work().version(), "New title", confirmation(null));
+        assertEquals("New title", artists.selection(song.owner(), work).song().title());
+        artists.makePrivate(song.owner(), work);
+        assertTrue(media.get(song.owner(), work, recording.id()).discoverTitleLocked());
+        assertEquals("SONG_TITLE_LOCKED", assertThrows(DomainException.class, () ->
+                publications.rename(song.owner(), work, recording.id(), "New title", "Changed title")).code());
+    }
+
     @Test void approvalPublishesOnlyTheConfirmedVersionAndApprovedCover() throws Exception {
         var song = song();
         var v1 = recording(song);

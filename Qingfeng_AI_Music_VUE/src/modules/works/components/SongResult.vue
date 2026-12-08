@@ -116,8 +116,8 @@ async function saveTitle() {
       <span class="completion-label">{{ t(draft ? '待定稿 · 仅自己可见' : asset.finalizedTitle ? '已定稿' : asset.origin==='GENERATED' ? '你的专属歌曲，完成了。' : '你的音乐礼物，准备好了。') }}</span>
       <div v-if="!editingTitle" class="song-title-row">
         <h2>{{ versionTitle }}</h2>
-        <button v-if="asset.origin === 'GENERATED' && !asset.finalizedTitle" ref="renameButton" type="button" class="song-rename-button"
-          :aria-label="t('修改歌名')" :title="t('修改歌名')" @click="withMusicAccess(beginRename)">
+        <button v-if="asset.origin === 'GENERATED' && !asset.discoverTitleLocked" ref="renameButton" type="button" class="song-rename-button"
+          :aria-label="t('修改歌名')" :title="t('修改歌名')" @click="beginRename">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M5 15l10-10a2.83 2.83 0 0 1 4 4L9 19l-5 1z"/></svg>
         </button>
       </div>

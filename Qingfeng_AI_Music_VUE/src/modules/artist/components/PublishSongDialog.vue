@@ -124,6 +124,7 @@ onBeforeUnmount(() => dialog.value?.close())
           <p v-else-if="!identical && selection.song?.onDiscover">{{ t('更新主页版本会同时撤回「广场」中的旧版本。更新后，你可以发布新版本。') }}</p>
           <p v-else-if="!identical">{{ t(selection.song ? '确认后，主页会改用当前试听的版本。' : '确认后，访客可以在你的主页看到这首歌并试听。') }}</p>
           <p v-else-if="!notice">{{ t(selection.song?.onDiscover ? '这首歌已发布到广场。' : '这首歌已在主页展示。') }}</p>
+          <p v-if="confirmDiscover">{{ t('发布到广场后无法更改歌名。') }}</p>
         </template>
         <div class="actions">
           <button type="button" class="button secondary" :disabled="saving" autofocus @click="cancel">
