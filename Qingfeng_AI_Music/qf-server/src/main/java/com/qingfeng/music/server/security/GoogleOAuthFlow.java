@@ -166,8 +166,7 @@ public final class GoogleOAuthFlow {
     SharedLoginState googleLinkState(String email) {
         if(canary!=null)return canary.includes(email) && canary.active()?canary.state():null;
         if(shared==null || enrollment==null || email==null || email.isBlank())return null;
-        var router=logtoRouting.get();
-        return router!=null && router.explicitlyAllowsGoogleLink(enrollment,email)?shared:null;
+        return logtoRouting.get()!=null && enrollment.googleLinksOpen()?shared:null;
     }
 
     private static String linkBinding(String token){
