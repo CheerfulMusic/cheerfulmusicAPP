@@ -75,6 +75,65 @@ it('uses the compact controls on mobile and collapses the sheet without stopping
   expect(sheet.open).toBe(false)
 })
 
+it.each([false, true])('previews a progress drag and seeks only once on release (mobile=%s)', async mobile => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: mobile }))
+  player.time = 12
+  player.duration = 180
+  player.seek = vi.fn((time: number) => { player.time = time })
+  mount(); await flush()
+  const slider = document.querySelector<HTMLInputElement>('input[aria-label="播放进度"]')!
+  for (const value of [25, 52, 90]) {
+    slider.value = String(value)
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+  }
+  expect(player.seek).not.toHaveBeenCalled()
+  expect(player.time).toBe(12)
+  expect(document.body.textContent).toContain('01:30')
+  player.time = 13; await flush()
+  expect(slider.value).toBe('90')
+  slider.dispatchEvent(new Event('change', { bubbles: true })); await flush()
+  expect(player.seek).toHaveBeenCalledExactlyOnceWith(90)
+  player.time = 91; await flush()
+  expect(slider.value).toBe('91')
+
+  player.seek.mockClear()
+  slider.value = '100'
+  slider.dispatchEvent(new Event('input', { bubbles: true }))
+  slider.dispatchEvent(new Event('change', { bubbles: true })); await flush()
+  expect(player.seek).toHaveBeenCalledExactlyOnceWith(100)
+})
+
+it('does not cancel a pointer commit when WebKit blurs the range before release', async () => {
+  player.duration = 180
+  mount(); await flush()
+  const slider = document.querySelector<HTMLInputElement>('input[aria-label="播放进度"]')!
+  slider.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+  slider.value = '90'
+  slider.dispatchEvent(new Event('input', { bubbles: true }))
+  slider.dispatchEvent(new Event('blur')); await flush()
+  expect(slider.value).toBe('90')
+  expect(player.seek).not.toHaveBeenCalled()
+  slider.dispatchEvent(new Event('pointerup', { bubbles: true }))
+  slider.dispatchEvent(new Event('change', { bubbles: true }))
+  expect(player.seek).toHaveBeenCalledExactlyOnceWith(90)
+})
+
+it.each(['blur', 'pointercancel', 'track-change'])('discards a pending progress drag on %s', async action => {
+  player.duration = 180
+  player.time = 12
+  mount(); await flush()
+  const slider = document.querySelector<HTMLInputElement>('input[aria-label="播放进度"]')!
+  slider.value = '90'
+  slider.dispatchEvent(new Event('input', { bubbles: true })); await flush()
+  if (action === 'track-change') player.current = track('two')
+  else slider.dispatchEvent(new Event(action, { bubbles: true }))
+  player.time = 14; await flush()
+  expect(slider.value).toBe('14')
+  slider.dispatchEvent(new Event('change', { bubbles: true }))
+  expect(player.seek).not.toHaveBeenCalled()
+})
+
 it('keeps Discover lyrics in the same publication scope as the audio', () => {
   expect(lyricsSource('/api/public/discover/songs/release/4/audio')).toEqual({
     kind: 'public', path: 'public/discover/songs/release/4/lyrics',

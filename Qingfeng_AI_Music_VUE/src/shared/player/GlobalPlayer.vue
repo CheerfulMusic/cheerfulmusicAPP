@@ -5,6 +5,7 @@ import PlaybackModeButton from './PlaybackModeButton.vue'
 import PlayerLyrics from './PlayerLyrics.vue'
 import { t, localizedCover } from '../i18n/index'
 import { usePlayer } from './store'
+import { useSeekProgress } from './seek-progress'
 import { usePlaybackLyrics } from './current-lyrics'
 import { guestPreviewSeconds } from './listening-access'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -19,7 +20,9 @@ const trackTitle = computed(() => player.current?.titleKey ? t(player.current.ti
 const seekLimit = computed(() => player.guestPreview
   ? Math.min(guestPreviewSeconds, player.duration || guestPreviewSeconds)
   : player.duration || 1)
-const progress = computed(() => player.duration ? Math.max(0, Math.min(100, player.time / seekLimit.value * 100)) + '%' : '0%')
+const { draft: seekDraft, time: seekTime, commit: commitSeek, cancel: cancelSeek,
+  blur: blurSeek, pointerDown: startSeek, pointerUp: endSeek } = useSeekProgress(() => player.time)
+const progress = computed(() => player.duration ? Math.max(0, Math.min(100, seekTime.value / seekLimit.value * 100)) + '%' : '0%')
 const lyricsOpen = ref(false)
 const lyricsButton = ref<HTMLButtonElement>()
 const lyricsBody = ref<InstanceType<typeof PlayerLyrics>>()
@@ -38,6 +41,7 @@ async function toggleLyrics() {
 }
 
 function resetMobileSheet() {
+  cancelSeek()
   lyricsOpen.value = false
   volumeOpen.value = false
 }
@@ -119,8 +123,9 @@ function status(){
       <PlaybackModeButton />
     </div>
     <button v-if="player.error" class="q-player-retry" @click="player.toggle(player.current)">{{ t('重试') }}</button>
-    <span>{{ label(player.time) }}</span>
-    <input class="q-player-progress" type="range" min="0" :max="seekLimit" :disabled="!player.duration" step="0.1" :value="player.time" :aria-label="t('播放进度')" @input="player.seek(Number(($event.target as HTMLInputElement).value))">
+    <span>{{ label(seekTime) }}</span>
+    <input class="q-player-progress" type="range" min="0" :max="seekLimit" :disabled="!player.duration" step="0.1" :value="seekTime" :aria-label="t('播放进度')" @input="seekDraft = Number(($event.target as HTMLInputElement).value)"
+      @change="commitSeek" @pointerdown="startSeek" @pointerup="endSeek" @pointercancel="cancelSeek" @blur="blurSeek">
     <span>{{ label(player.duration) }}</span>
     <div class="q-player-volume"><button type="button" class="q-player-mute" :aria-label="t(player.muted||player.volume===0?'取消静音':'静音')" :aria-pressed="player.muted||player.volume===0" @click="player.toggleMute"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M11 4 5 9H2v6h3l6 5V4Z"/><path v-if="!player.muted&&player.volume>0" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path v-else d="m16 9 6 6m0-6-6 6"/></svg></button><input type="range" min="0" max="1" step="0.01" :value="player.muted?0:player.volume" :aria-label="t('音量')" :aria-valuetext="`${Math.round((player.muted?0:player.volume)*100)}%`" @input="player.setVolume(Number(($event.target as HTMLInputElement).value))"></div>
     <button class="q-player-close" :aria-label="t('关闭播放器')" @click="player.close">×</button></aside>
@@ -152,10 +157,11 @@ function status(){
         <p v-if="player.current.publication?.stageName">{{ player.current.publication.stageName }}</p>
       </div>
       <div class="q-mobile-seek">
-        <input class="q-mobile-range q-mobile-progress" type="range" min="0" :max="seekLimit" step="0.1" :value="player.time"
-          :disabled="!player.duration" :aria-label="t('播放进度')" :aria-valuetext="`${label(player.time)} / ${label(player.duration || seekLimit)}`"
-          @input="player.seek(Number(($event.target as HTMLInputElement).value))">
-        <div class="q-mobile-times"><span>{{ label(player.time) }}</span><span>{{ label(player.duration || (player.guestPreview ? seekLimit : 0)) }}</span></div>
+        <input class="q-mobile-range q-mobile-progress" type="range" min="0" :max="seekLimit" step="0.1" :value="seekTime"
+          :disabled="!player.duration" :aria-label="t('播放进度')" :aria-valuetext="`${label(seekTime)} / ${label(player.duration || seekLimit)}`"
+          @input="seekDraft = Number(($event.target as HTMLInputElement).value)"
+          @change="commitSeek" @pointerdown="startSeek" @pointerup="endSeek" @pointercancel="cancelSeek" @blur="blurSeek">
+        <div class="q-mobile-times"><span>{{ label(seekTime) }}</span><span>{{ label(player.duration || (player.guestPreview ? seekLimit : 0)) }}</span></div>
       </div>
       <div class="q-mobile-transport">
         <button v-if="player.hasQueue" type="button" class="q-mobile-control" :aria-label="t('上一首')" @click="player.next(-1)"><NavIcon name="previous"/></button>
