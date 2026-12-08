@@ -7,4 +7,4 @@ CREATE TABLE IF NOT EXISTS media_asset_annotation (
  deleted_at TIMESTAMP(6) NULL
 );
 
-ALTER TABLE IF EXISTS media_asset ADD COLUMN IF NOT EXISTS discover_title_locked BOOLEAN NOT NULL DEFAULT FALSE;
+-- V88 test-column compatibility is applied through JDBC metadata by TestMediaSchemaConfiguration.
