@@ -1,6 +1,7 @@
 export type SongSource = 'WORK' | 'UPLOAD' | 'SAMPLE'
 export type ManagedSong = { source: SongSource; id: string; title: string; artist: string; ownerId: string | null
-  status: 'PUBLIC' | 'PRIVATE' | 'DELETED'; recordings: number; createdAt: string | null; cover: string; duration?: number | null }
+  status: 'PUBLIC' | 'PRIVATE' | 'DELETED'; recordings: number; createdAt: string | null; cover: string; duration?: number | null
+  ownerEmail?: string | null; awaitingTitle?: boolean; selectedRecordingId?: string | null }
 export type SongRecording = { id: string; title: string; version: number | null; origin: string; contentType: string
   bytes: number; duration: number | null; createdAt: string | null; fingerprint: string; audio: string; nativeWav: boolean }
 export type ManagedSongDetail = { song: ManagedSong; recordings: SongRecording[]
@@ -13,7 +14,7 @@ export type SongLyricLine = { text: string; start: number; end: number }
 export type ManagedSongLyrics = { status: string; text: string; lines: SongLyricLine[]; textSource: string }
 export type SongCapabilities = { ready: boolean; canDownload: boolean; canProcess: boolean; canEdit: boolean
   conversion: boolean; separation: boolean; timing: boolean }
-export type ManagedSongFilters = { q: string; source: string; status: string; after?: string; before?: string }
+export type ManagedSongFilters = { q: string; user?: string; source: string; status: string; after?: string; before?: string }
 export interface SongManagementClient {
   capabilities(): Promise<SongCapabilities>
   list(filters: ManagedSongFilters, page: number): Promise<{ items: ManagedSong[]; hasMore: boolean }>

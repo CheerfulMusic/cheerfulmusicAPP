@@ -44,13 +44,18 @@ function search() {
     ...(endDate.value ? { before: new Date(Date.parse(endDate.value + 'T00:00:00+08:00') + 86400000).toISOString() } : {}) }
   void load()
 }
+function filterByUser(ownerId: string) {
+  filters.value = { q: '', user: ownerId, source: 'WORK', status: '' }
+  startDate.value = ''; endDate.value = ''
+  search()
+}
 async function open(song: ManagedSong) {
   const turn = ++detailTurn; opening.value = true; error.value = ''; detail.value = undefined
   tasks.value = []; lyrics.value = undefined; recordingId.value = ''; clearTimeout(poll)
   try {
     const result = await props.api.detail(song)
     if (turn !== detailTurn) return
-    detail.value = result; recordingId.value = result.recordings[0]?.id ?? ''; section.value = 'lyrics'
+    detail.value = result; recordingId.value = result.recordings.find(row => row.id === result.song.selectedRecordingId)?.id ?? result.recordings[0]?.id ?? ''; section.value = 'lyrics'
     await refreshTasks(turn)
   } catch (cause) { if (turn === detailTurn) fail(cause) }
   finally { if (turn === detailTurn) opening.value = false }
@@ -94,7 +99,7 @@ async function download(kind: 'MP3' | 'WAV' | 'TIMELINE' | 'COVER', task?: SongT
   const song = detail.value?.song, audio = recording.value
   if (!song || !audio || busy.value) return
   busy.value = true; error.value = ''
-  try { await downloadManagedSong(songDownloadPath(song, audio, kind, task, vocal), song.title + (kind === 'TIMELINE' ? '-时间轴歌词.txt' : kind === 'COVER' ? '-封面.jpg' : '.' + kind.toLowerCase())) }
+  try { await downloadManagedSong(songDownloadPath(song, audio, kind, task, vocal), (kind === 'COVER' ? song.title : audio.title) + (kind === 'TIMELINE' ? '-时间轴歌词.txt' : kind === 'COVER' ? '-封面.jpg' : '.' + kind.toLowerCase())) }
   catch (cause) { fail(cause) } finally { busy.value = false }
 }
 function native(kind: 'MP3' | 'WAV') { return kind === 'WAV' ? recording.value?.nativeWav : /audio\/(mpeg|mp3)$/.test(recording.value?.contentType ?? '') }
@@ -144,9 +149,10 @@ onBeforeUnmount(() => { ++listTurn; ++detailTurn; ++lyricTurn; clearTimeout(poll
   <p v-if="error" class="error" role="alert">{{ error }}</p><p v-if="notice" class="notice" role="status">{{ notice }}</p>
   <p v-if="capabilities && !capabilities.ready" class="error">当前环境尚未完成歌曲管理数据库准备，下载与处理暂不可用。</p>
   <form class="panel sm-filters" @submit.prevent="search">
-    <label class="sm-query">搜索歌曲<input v-model="filters.q" type="search" maxlength="100" placeholder="歌名、歌曲编号、艺名或用户编号"></label>
+    <label class="sm-query">搜索歌曲<input v-model="filters.q" type="search" maxlength="320" placeholder="当前或历史歌名、作品／歌曲／录音编号"></label>
+    <label class="sm-query">按用户查歌<input v-model="filters.user" type="search" maxlength="320" placeholder="用户编号、艺名、昵称或登录邮箱"></label>
     <label>来源<select v-model="filters.source"><option value="">全部来源</option><option v-for="choice in sourceOptions" :key="choice.value" :value="choice.value">{{ choice.text }}</option></select></label>
-    <label>状态<select v-model="filters.status"><option value="">全部状态</option><option value="PUBLIC">已公开</option><option value="PRIVATE">未公开 / 素材</option><option value="DELETED">已删除记录</option></select></label>
+    <label>状态<select v-model="filters.status"><option value="">全部有效歌曲</option><option value="PUBLIC">已公开</option><option value="PRIVATE">未公开</option><option value="DELETED">已删除记录</option></select></label>
     <label>起始日期<input v-model="startDate" type="date"></label><label>结束日期<input v-model="endDate" type="date" :min="startDate || undefined"></label>
     <button class="button primary" :disabled="loading">查询</button>
   </form>
@@ -154,8 +160,8 @@ onBeforeUnmount(() => { ++listTurn; ++detailTurn; ++lyricTurn; clearTimeout(poll
     <section class="panel sm-list" :aria-busy="loading">
       <div class="table-wrap"><table><thead><tr><th>歌曲</th><th>创作用户</th><th>录音 / 时长</th><th>操作</th></tr></thead><tbody>
         <tr v-for="song in list.items" :key="song.source + song.id" :class="{ 'sm-selected': detail?.song.id === song.id && detail.song.source === song.source }">
-          <td><div class="sm-song"><img :src="song.cover" alt="" loading="lazy"><div><strong>{{ song.title }}</strong><small>{{ songSourceLabels[song.source] }}<span class="sm-status">{{ song.status === 'PUBLIC' ? '已公开' : song.status === 'DELETED' ? '已删除' : '未公开 / 素材' }}</span></small><small class="sm-id">{{ song.id }}</small><small v-if="song.createdAt">创建 {{ date(song.createdAt) }}</small></div></div></td>
-          <td>{{ song.artist || '—' }}<small v-if="song.ownerId" class="sm-id">{{ song.ownerId }}</small></td>
+          <td><div class="sm-song"><img :src="song.cover" alt="" loading="lazy"><div><strong>{{ song.title }}</strong><small>{{ songSourceLabels[song.source] }}<span class="sm-status">{{ song.status === 'PUBLIC' ? '已公开' : song.status === 'DELETED' ? '已删除' : '未公开' }}</span><span v-if="song.awaitingTitle" class="sm-status">待确认歌名</span></small><small class="sm-id">{{ song.id }}</small><small v-if="song.createdAt">创建 {{ date(song.createdAt) }}</small></div></div></td>
+          <td>{{ song.artist || '—' }}<small v-if="song.ownerEmail" class="sm-id">{{ song.ownerEmail }}</small><small v-if="song.ownerId" class="sm-id">{{ song.ownerId }}</small><button v-if="song.ownerId" class="plain link" @click="filterByUser(song.ownerId)">只看该用户</button></td>
           <td>{{ song.recordings }}<small class="sm-id">{{ song.duration ? '最长 ' + timestamp(song.duration) : '时长 —' }}</small></td><td><button class="plain link" @click="open(song)">查看</button></td>
         </tr>
         <tr v-if="!list.items.length"><td colspan="4" class="sm-empty">{{ loading ? '正在读取歌曲…' : '没有匹配歌曲，可调整来源、状态或搜索词。' }}</td></tr>
@@ -164,7 +170,7 @@ onBeforeUnmount(() => { ++listTurn; ++detailTurn; ++lyricTurn; clearTimeout(poll
     </section>
     <section v-if="opening" class="panel sm-empty" role="status">正在读取歌曲与录音版本…</section>
     <article v-else-if="detail" class="panel sm-detail">
-      <header class="sm-detail-head"><img :src="detail.song.cover" alt=""><div><p class="quiet">{{ songSourceLabels[detail.song.source] }}</p><h2>{{ detail.song.title }}</h2><p v-if="detail.song.artist">{{ detail.song.artist }}</p><small class="sm-id">歌曲编号 {{ detail.song.id }}</small><small v-if="detail.song.ownerId" class="sm-id">用户编号 {{ detail.song.ownerId }}</small></div><button class="plain" aria-label="关闭歌曲详情" @click="closeDetail">关闭</button></header>
+      <header class="sm-detail-head"><img :src="detail.song.cover" alt=""><div><p class="quiet">{{ songSourceLabels[detail.song.source] }}</p><h2>{{ recording?.title || detail.song.title }}</h2><p v-if="detail.song.artist">{{ detail.song.artist }}</p><small class="sm-id">歌曲编号 {{ detail.song.id }}</small><small v-if="detail.song.ownerId" class="sm-id">用户编号 {{ detail.song.ownerId }}</small></div><button class="plain" aria-label="关闭歌曲详情" @click="closeDetail">关闭</button></header>
       <p class="quiet sm-created">创建于 {{ date(detail.song.createdAt) }}</p>
       <label v-if="detail.recordings.length" class="sm-recording">录音版本<select v-model="recordingId"><option v-for="audio in detail.recordings" :key="audio.id" :value="audio.id">{{ audio.version ? 'v' + audio.version + ' · ' : '' }}{{ audio.title }} · {{ date(audio.createdAt) }} · {{ audio.id.slice(0, 8) }}</option></select></label>
       <p v-else class="sm-empty">{{ detail.song.status === 'DELETED' ? '歌曲已删除，管理记录保留。' : '这首歌暂无可用录音。' }}</p>

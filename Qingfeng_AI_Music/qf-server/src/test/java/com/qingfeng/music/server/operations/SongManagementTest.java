@@ -51,6 +51,7 @@ class SongManagementTest {
             "CREATE TABLE distribution_order(id VARCHAR(80),creator_id VARCHAR(36),payload TEXT,created_at TIMESTAMP)",
             "CREATE TABLE lyric_revision(id VARCHAR(80),work_id VARCHAR(80),lyrics TEXT,created_at TIMESTAMP)",
             "CREATE TABLE work_cover(work_id VARCHAR(80),cover_id VARCHAR(80))"))db.execute(ddl);
+        SongManagementTestSchema.extend(db);
         db.update("INSERT INTO ops_access_role VALUES ('administrator')");
         new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
                 new ClassPathResource("db/operations/V12__song_management.sql")).execute(source);
@@ -66,8 +67,9 @@ class SongManagementTest {
         assertTrue(jobs.available());db.execute("DROP TABLE ops_song_audio_audit");assertFalse(jobs.available());
     }
     @Test void listIncludesUnpublishedWorksAndUploadsWithoutOpeningMedia() {
-        db.update("INSERT INTO music_work VALUES ('private','user-1','未公开新歌',CURRENT_TIMESTAMP,NULL)");
+        db.update("INSERT INTO music_work(id,owner_id,title,created_at,deleted_at) VALUES ('private','user-1','未公开新歌',CURRENT_TIMESTAMP,NULL)");
         db.update("INSERT INTO artist_profile VALUES ('user-1','小雨')");
+        db.update("INSERT INTO media_asset(id,work_id) VALUES ('private-audio','private')");
         db.update("INSERT INTO ops_uploaded_track(id,title,artist,lyrics,storage_key,uploaded_at,media_revision) VALUES ('upload','后台歌曲','','','secret.wav',CURRENT_TIMESTAMP,0)");
         assertEquals("private",catalog.list("user-1","","PRIVATE",null,null,0).items().get(0).id());
         assertEquals("private",catalog.list("小雨","WORK","",null,null,0).items().get(0).id());
@@ -76,15 +78,76 @@ class SongManagementTest {
         verifyNoInteractions(media,files,covers);
     }
     @Test void searchIsLiteralAndFiltersBeforePagination() {
-        for(int i=0;i<35;i++)db.update("INSERT INTO music_work VALUES (?,?,?,CURRENT_TIMESTAMP,NULL)","w"+i,"user",i==0?"100%完成":"普通歌"+i);
+        for(int i=0;i<40;i++)
+            db.update("INSERT INTO music_work(id,owner_id,title,created_at) VALUES (?,?,?,CURRENT_TIMESTAMP)","draft"+i,"user","未生成草稿"+i);
+        for(int i=0;i<35;i++) {
+            db.update("INSERT INTO music_work(id,owner_id,title,created_at,deleted_at) VALUES (?,?,?,CURRENT_TIMESTAMP,NULL)","w"+i,"user",i==0?"100%完成":"普通歌"+i);
+            db.update("INSERT INTO media_asset(id,work_id) VALUES (?,?)","a"+i,"w"+i);
+        }
         assertTrue(catalog.list("","WORK","PRIVATE",null,null,0).hasMore());
         assertEquals(5,catalog.list("","WORK","PRIVATE",null,null,1).items().size());
         assertEquals(1,catalog.list("%","WORK","",null,null,0).items().size());
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->catalog.list("","WRONG","",null,null,0));
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->catalog.list("","","",null,null,-1));
     }
+    @Test void listsOnlyRegisteredVisibleAudioAndKeepsImportedAndUnconfirmedSongs() {
+        for(String id:List.of("draft","lyrics-only","failed","imported","pending","hidden","empty-file","video","section"))
+            db.update("INSERT INTO music_work(id,owner_id,title,created_at) VALUES (?,?,?,CURRENT_TIMESTAMP)",id,"owner",id);
+        for(String id:List.of("imported","pending","hidden","empty-file","video","section"))
+            db.update("INSERT INTO media_asset(id,work_id) VALUES (?,?)",id+"-audio",id);
+        db.update("UPDATE media_asset SET origin='IMPORTED' WHERE work_id='imported'");
+        db.update("UPDATE media_asset SET finalization_required=TRUE WHERE work_id='pending'");
+        db.update("INSERT INTO media_asset_annotation VALUES ('hidden-audio',CURRENT_TIMESTAMP)");
+        db.update("UPDATE media_asset SET byte_size=0 WHERE work_id='empty-file'");
+        db.update("UPDATE media_asset SET content_type='video/mp4' WHERE work_id='video'");
+        db.update("UPDATE media_asset SET generation_task_id='unfinished-edit' WHERE work_id='section'");
+        db.update("INSERT INTO section_edit VALUES ('unfinished-edit')");
+        db.update("INSERT INTO generation_task(id,work_id,status) VALUES ('unfinished-edit','section','RUNNING')");
+        var rows=catalog.list("","WORK","",null,null,0).items();
+        assertEquals(Set.of("imported","pending"),rows.stream().map(SongManagementCatalog.Song::id).collect(java.util.stream.Collectors.toSet()));
+        assertTrue(rows.stream().filter(row->row.id().equals("pending")).findFirst().orElseThrow().awaitingTitle());
+        db.update("UPDATE generation_task SET status='SUCCEEDED' WHERE id='unfinished-edit'");
+        assertEquals(3,catalog.list("","WORK","",null,null,0).items().size());
+    }
+    @Test void searchesUserIdentitiesAndEveryRecordingWithoutDuplicatingWorks() {
+        db.update("INSERT INTO music_work(id,owner_id,title,created_at) VALUES ('multi','owner-a','照片创作',CURRENT_TIMESTAMP),('other','owner-b','其他用户',CURRENT_TIMESTAMP)");
+        db.update("INSERT INTO artist_profile VALUES ('owner-a','真实艺名')");
+        db.update("INSERT INTO creator_oidc_identity VALUES ('owner-a','登录昵称','Singer@Example.test')");
+        db.update("INSERT INTO creator_google_identity VALUES ('owner-a','旧登录昵称','old@example.test')");
+        db.update("INSERT INTO media_asset(id,work_id,finalized_title,generation_task_id,created_at) VALUES ('old-recording','multi','旧版确认歌名','old-task','2026-01-01'),('new-recording','multi','新版确认歌名','new-task','2026-01-02'),('other-recording','other',NULL,NULL,'2026-01-03')");
+        db.update("INSERT INTO generation_task(id,work_id,title,status) VALUES ('old-task','multi','最初生成歌名','SUCCEEDED'),('new-task','multi','另一次生成歌名','SUCCEEDED'),('still-running','multi',NULL,'RUNNING')");
+        db.update("INSERT INTO work_audio_selection VALUES ('multi','old-recording')");
+        db.update("INSERT INTO artist_song_release(id,work_id,title,show_on_profile) VALUES ('public-song-number','multi','对外发布歌名',TRUE)");
+        for(String term:List.of("旧版确认歌名","新版确认歌名","最初生成歌名","对外发布歌名","new-recording","public-song-number","登录昵称","Singer@example.test")) {
+            var rows=catalog.list(term,"WORK","",null,null,0).items();
+            assertEquals(1,rows.size(),term);assertEquals("旧版确认歌名",rows.get(0).title());assertEquals(2,rows.get(0).recordings());
+        }
+        for(String user:List.of("owner-a","真实艺名","登录昵称","旧登录昵称","SINGER@EXAMPLE.TEST","old@example.test"))
+            assertEquals(List.of("multi"),catalog.list("",user,"","",null,null,0).items().stream().map(SongManagementCatalog.Song::id).toList(),user);
+        assertTrue(catalog.list("其他用户","owner-a","","",null,null,0).items().isEmpty());
+        assertTrue(catalog.list("","nobody@example.test","","",null,null,0).items().isEmpty());
+        db.update("INSERT INTO media_asset_annotation VALUES ('old-recording',CURRENT_TIMESTAMP)");
+        assertEquals("新版确认歌名",catalog.song(SongManagementCatalog.Source.WORK,"multi").title());
+        assertEquals(1,catalog.song(SongManagementCatalog.Source.WORK,"multi").recordings());
+    }
+    @Test void eachRecordingKeepsItsOwnTitleForDetailsAndDownloads() {
+        db.update("INSERT INTO music_work(id,owner_id,title,created_at) VALUES ('versions','owner','智能创作',CURRENT_TIMESTAMP)");
+        db.update("INSERT INTO media_asset(id,work_id,generation_task_id) VALUES ('v1','versions','t1'),('v2','versions','t2')");
+        db.update("INSERT INTO generation_task(id,work_id,title,status) VALUES ('t1','versions','第一版歌名','SUCCEEDED'),('t2','versions','第二版歌名','SUCCEEDED')");
+        db.update("INSERT INTO work_audio_selection VALUES ('versions','v1')");
+        var a=new MediaApi.Asset("v1","versions","GENERATED","audio/mpeg",128,"sha1",clock.instant(),false);
+        var b=new MediaApi.Asset("v2","versions","GENERATED","audio/mpeg",128,"sha2",clock.instant(),false);
+        when(media.list("owner","versions")).thenReturn(List.of(b,a));
+        when(media.get("owner","versions","v1")).thenReturn(a);when(media.get("owner","versions","v2")).thenReturn(b);
+        when(media.locate("owner","versions","v1")).thenReturn(new MediaApi.MediaRef("one.mp3",128,"audio/mpeg","one.mp3"));
+        when(media.locate("owner","versions","v2")).thenReturn(new MediaApi.MediaRef("two.mp3",128,"audio/mpeg","two.mp3"));
+        var detail=catalog.detail(SongManagementCatalog.Source.WORK,"versions");
+        assertEquals("第一版歌名",detail.song().title());assertEquals("v1",detail.song().selectedRecordingId());
+        assertEquals(List.of("第一版歌名","第二版歌名"),detail.recordings().stream().map(SongManagementCatalog.Recording::title).toList());
+        assertEquals("第二版歌名.mp3",SongManagementCatalog.filename(catalog.resource(SongManagementCatalog.Source.WORK,"versions","v2").title(),"mp3"));
+    }
     @Test void detailWithoutRecordingsUsesTheMigratedPublicationTable() {
-        db.update("INSERT INTO music_work VALUES ('empty','owner','只有草稿',CURRENT_TIMESTAMP,NULL)");
+        db.update("INSERT INTO music_work(id,owner_id,title,created_at,deleted_at) VALUES ('empty','owner','只有草稿',CURRENT_TIMESTAMP,NULL)");
         var result=catalog.detail(SongManagementCatalog.Source.WORK,"empty");
         assertEquals("empty",result.song().id());
         assertTrue(result.recordings().isEmpty());assertTrue(result.distributions().isEmpty());assertTrue(result.usage().isEmpty());
@@ -222,9 +285,12 @@ class SongManagementTest {
     @Test void explicitViewPermissionDoesNotGrantExportOrProcessing()throws Exception {
         var actor=mock(OpsStaff.Profile.class);when(actor.canViewSongs()).thenReturn(true);
         var staff=mock(OpsStaff.class);when(staff.require(any())).thenReturn(actor);
-        var projection=mock(SongManagementCatalog.class);when(projection.list("","","",null,null,0)).thenReturn(new SongManagementCatalog.Page(List.of(),false));
+        var projection=mock(SongManagementCatalog.class);when(projection.list("","","","",null,null,0)).thenReturn(new SongManagementCatalog.Page(List.of(),false));
         MockMvc http=MockMvcBuilders.standaloneSetup(new SongManagementController(staff,projection,jobs,mock(SongAudioProcessor.class),files)).build();
         http.perform(get("/api/admin/songs")).andExpect(status().isOk());
+        http.perform(get("/api/admin/songs").param("q","歌名").param("user","owner@example.test").param("source","WORK"))
+                .andExpect(status().isOk());
+        verify(projection).list("歌名","owner@example.test","WORK","",null,null,0);
         http.perform(get("/api/admin/songs/UPLOAD/upload/recordings/upload/audio?download=true&fingerprint="+fingerprint)).andExpect(status().isForbidden());
         http.perform(post("/api/admin/songs/UPLOAD/upload/recordings/upload/tasks").contentType("application/json").content("{\"kind\":\"WAV\",\"fingerprint\":\""+fingerprint+"\"}")).andExpect(status().isForbidden());
         verify(projection,never()).resource(any(),any(),any());
@@ -255,7 +321,8 @@ class SongManagementTest {
         assertEquals(88244L,routing.size(result.key()));verify(cloud,never()).open(any());verifyNoInteractions(local);
     }
     @Test void deletedWorkKeepsAdministrativeMetadataAndCannotOpenAnAudioVersion()throws Exception {
-        db.update("INSERT INTO music_work VALUES ('deleted','user-1','旧歌',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+        db.update("INSERT INTO music_work(id,owner_id,title,created_at,deleted_at) VALUES ('deleted','user-1','旧歌',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
+        assertTrue(catalog.list("旧歌","WORK","",null,null,0).items().isEmpty());
         assertEquals("DELETED",catalog.list("旧歌","WORK","DELETED",null,null,0).items().get(0).status());
         assertTrue(catalog.detail(SongManagementCatalog.Source.WORK,"deleted").recordings().isEmpty());
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->catalog.resource(SongManagementCatalog.Source.WORK,"deleted","asset"));
