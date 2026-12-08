@@ -838,7 +838,7 @@ onBeforeUnmount(() => {
                 <ArtistAvatar :name="artist.stageName" :src="artist.avatarKey ? publicAvatarUrl(artist.artistId, artist.avatarKey) : undefined" />
                 <div>
                   <strong>{{ artist.stageName }}</strong>
-                  <span v-if="'songs' in artist">{{ t('{count} 首作品', { count: count.format(artist.songs) }) }}</span>
+                  <span v-if="'songs' in artist">{{ t('{count} 首作品', { count: count.format(artist.songs) }) }} · {{ t('{count} 次播放', { count: count.format(artist.plays) }) }}</span>
                 </div>
                 <span class="discover-side-arrow" aria-hidden="true">›</span>
               </RouterLink>

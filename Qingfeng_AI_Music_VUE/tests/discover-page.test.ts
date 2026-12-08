@@ -784,7 +784,7 @@ describe('Discover editorial layout with real content', () => {
     expect(mocks.toggle.mock.lastCall![0].id).toBe(release.song.id)
   })
 
-  it('hides cumulative plays on hot cards, the sidebar ranking and popular creators while preserving order', async () => {
+  it('hides song play counts, preserves ranking order and shows popular creator totals', async () => {
     mocks.shelves.mockResolvedValue(shelfData([song('每日第一', 202), song('每日第二', 300)]))
     mocks.list.mockImplementation(async (tab: string) => ({
       ...page([song(tab)]), artists: [{ artistId: 'a', stageName: '广场创作者', avatarKey: null, songs: 2, plays: 502 }],
@@ -796,7 +796,7 @@ describe('Discover editorial layout with real content', () => {
       .toEqual(['歌曲每日第一', '歌曲每日第二'])
     expect(wrapper.get('#discover-today').text()).not.toMatch(/202|300|播放量/)
     expect(wrapper.get('.discover-ranking').text()).not.toMatch(/202|300/)
-    expect(wrapper.get('#discover-artists .discover-side-row div span').text()).toBe('2 首作品')
+    expect(wrapper.get('#discover-artists .discover-side-row div span').text()).toBe('2 首作品 · 502 次播放')
   })
 
   it('plays the selected ranking queue, records playback once and refreshes the ranking', async () => {
