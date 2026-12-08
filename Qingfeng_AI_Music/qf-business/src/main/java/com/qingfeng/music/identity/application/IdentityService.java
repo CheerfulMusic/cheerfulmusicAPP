@@ -85,10 +85,16 @@ public class IdentityService implements IdentityApi {
         if(source==null||target==null||!repository.lockCreator(source)
             ||resolve(currentToken).filter(source::equals).isEmpty())return false;
         if(source.equals(target))return true;
-        if(repository.googleIdentity(source).isPresent()||repository.hasOtherIdentity(source)||repository.hasFinancialHistory(source))return false;
+        if(!mayClaimGuestWorks(source))return false;
         if(!repository.lockCreator(target))return false;
         repository.moveGuestWorks(source,target);
         return true;
+    }
+
+    @Override
+    public boolean mayClaimGuestWorks(String creator) {
+        return repository.googleIdentity(creator).isEmpty()
+            && !repository.hasOtherIdentity(creator) && !repository.hasFinancialHistory(creator);
     }
 
     private String profile(String value,int limit){return value==null?null:value.substring(0,Math.min(value.length(),limit));}

@@ -9,7 +9,7 @@ import { beginGoogleLogin } from '../api/google-login'
 import { accountLoggingOut, accountState, logoutAccount, refreshAccountState } from '../../../shared/identity/account-state'
 import { logtoState, refreshLogtoState } from '../../../shared/identity/logto-state'
 import { maskedPhoneLabel } from '../../../shared/identity/phone-label'
-import { showLoginDialog } from '../../../shared/identity/login-dialog'
+import { showGoogleLinkDialog, showLoginDialog } from '../../../shared/identity/login-dialog'
 import { googleLoginFeedback } from '../model/google-login'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import GoogleMark from '../components/GoogleMark.vue'
@@ -90,7 +90,10 @@ onMounted(async () => {
       const query = { ...route.query }; delete query.google; delete query.logto; delete query.session
       await router.replace({ query })
     }
-    if (result === 'verification_required' || logtoResult === 'verification_required') {
+    if (result === 'link_required') {
+      await nextTick()
+      showGoogleLinkDialog()
+    } else if (result === 'verification_required' || logtoResult === 'verification_required') {
       await nextTick()
       showLoginDialog()
     }

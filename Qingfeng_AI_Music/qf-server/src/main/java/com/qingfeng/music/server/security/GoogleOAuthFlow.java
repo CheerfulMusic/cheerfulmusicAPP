@@ -29,6 +29,8 @@ import org.springframework.security.web.context.NullSecurityContextRepository;
 public final class GoogleOAuthFlow {
     public static final String CALLBACK="/api/public/auth/google/callback";
     private static final String CONTEXT=GoogleOAuthFlow.class.getName()+".request";
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+    private static final long LINK_TTL_MS = Duration.ofMinutes(5).toMillis();
     private static final String CREATOR="qingfeng_creator",TOKEN="qingfeng_token_hash",CREATED="qingfeng_started";
     private final IdentityApi identity;
     private final boolean existingAccountsOnly;
@@ -125,12 +127,56 @@ public final class GoogleOAuthFlow {
             GuestDraftAssociation.prepare(request,saved.getAttribute(CREATOR),session.creatorId(),session.token(),shared);
             var cookie=ResponseCookie.from("QF_SESSION",session.token()).httpOnly(true).secure(request.isSecure()).sameSite("Lax").path("/api").maxAge(Duration.ofDays(30)).build();
             response.addHeader(HttpHeaders.SET_COOKIE,cookie.toString());outcome=signed.selfHosted()?"local_success":"success";
+        }catch(LogtoAccountRouter.GoogleLinkRequired required){
+            if(saveGoogleLink(request,required.proof()))outcome="link_required";
         }catch(DomainException error){
             if("GOOGLE_ACCOUNT_CONFLICT".equals(error.code()))outcome="conflict";
             if(Set.of("GOOGLE_VERIFICATION_REQUIRED","LOGIN_ACCOUNT_REVIEW").contains(error.code()))outcome="verification_required";
         }
         catch(RuntimeException error){/* Never expose provider tokens, credentials or database errors. */}
         finish(request,response,outcome);
+    }
+
+    private boolean saveGoogleLink(HttpServletRequest request,LogtoAccountRouter.GoogleLinkProof proof) {
+        String token=CreatorSessionFilter.token(request);
+        try {
+            if(token==null || !linkEnabled(proof.locator().value()))return false;
+            byte[] payload=JSON.writeValueAsBytes(proof);
+            canary.state().take(linkBinding(token)).finish(payload,proof.createdAt()+LINK_TTL_MS);
+            return true;
+        }catch(RuntimeException unavailable){return false;}
+    }
+
+    /** The proof stays on the server and is only usable by the browser that completed OAuth. */
+    public LogtoAccountRouter.GoogleLinkProof googleLink(HttpServletRequest request,String email,String consumeState) {
+        if(!linkEnabled(email))return null;
+        String token=CreatorSessionFilter.token(request);
+        if(token==null)return null;
+        var claim=canary.state().take(linkBinding(token));
+        byte[] payload=claim.original();
+        long expiresAt=0;
+        try {
+            if(payload==null)return null;
+            var proof=JSON.readValue(payload,LogtoAccountRouter.GoogleLinkProof.class);
+            expiresAt=proof.createdAt()+LINK_TTL_MS;
+            if(expiresAt<=System.currentTimeMillis()
+                || !proof.locator().equals(LogtoAccountRouter.Locator.of("email",email)))return null;
+            if(consumeState!=null){
+                if(!consumeState.equals(proof.flow().state()))return null;
+                payload=null;
+            }
+            return proof;
+        }finally{
+            claim.finish(expiresAt>System.currentTimeMillis()?payload:null,expiresAt);
+        }
+    }
+
+    private boolean linkEnabled(String email) {
+        return canary!=null && canary.includes(email) && canary.active();
+    }
+
+    private static String linkBinding(String token){
+        return fingerprint("self-host-google-link|"+token);
     }
 
     private record GoogleSignIn(IdentityApi.Session session,boolean selfHosted){}
@@ -150,7 +196,10 @@ public final class GoogleOAuthFlow {
             if(!googleControlsEmail(email,proof.getEmailVerified(),proof.getClaimAsString("hd")))throw error;
             var routing=logtoRouting.get();
             if(routing==null)throw error;
-            return new GoogleSignIn(routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId),true);
+            var signed=linkEnabled(email)
+                ?routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId,true)
+                :routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId);
+            return new GoogleSignIn(signed,true);
         }
     }
 

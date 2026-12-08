@@ -31,7 +31,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
             "/api/public/session", "/api/public/auth/google/start", "/api/public/auth/logto/start",
             "/api/public/auth/native/code", "/api/public/auth/native/register", "/api/public/auth/native/password/sign-in",
             "/api/public/auth/native/password/reset", "/api/public/auth/native/phone/sign-in",
-            "/api/public/auth/native/email/sign-in", "/api/app/summit/check-in");
+            "/api/public/auth/native/email/sign-in", "/api/public/auth/native/google/link", "/api/app/summit/check-in");
     private static final String PUBLIC_ID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
     private static final Pattern ARTIST_READ = Pattern.compile("/api/public/artists/" + PUBLIC_ID
             + "(?:/summit-certificate|/(?:avatar|cover)/" + PUBLIC_ID + "|/songs/" + PUBLIC_ID + "/[1-9][0-9]{0,18}/(?:audio|cover|lyrics|profile-(?:audio|cover|lyrics))|/albums(?:/" + PUBLIC_ID + "(?:/cover/" + PUBLIC_ID + ")?)?)?");

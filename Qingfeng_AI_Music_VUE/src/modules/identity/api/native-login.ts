@@ -1,7 +1,7 @@
 import { startSignedInPageTracking } from '../../../shared/analytics/track'
 import { ensureCreator, requestJson } from '../../../shared/http/api-client'
 
-export type CodePurpose = 'register' | 'reset' | 'sign-in'
+export type CodePurpose = 'register' | 'reset' | 'sign-in' | 'google-link'
 export type CodeChannel = 'email' | 'phone'
 export interface NativeLoginStatus {
   emailPasswordEnabled: boolean
@@ -34,6 +34,8 @@ export const signInWithEmail = (email: string, password: string) =>
   signIn('password/sign-in', { email, password })
 export const signInWithEmailCode = (email: string, code: string) =>
   signIn('email/sign-in', { email, code })
+export const linkGoogleWithEmailCode = (email: string, code: string) =>
+  signIn('google/link', { email, code })
 export const registerWithEmail = (email: string, password: string, code: string) =>
   signIn('register', { email, password, code })
 export const resetEmailPassword = (email: string, password: string, code: string) =>

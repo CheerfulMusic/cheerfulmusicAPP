@@ -25,7 +25,7 @@ public final class ApiRateLimitFilter extends OncePerRequestFilter {
     private static final Set<String> LOGIN_WRITES = Set.of("/api/public/session", "/api/public/session/logout",
         "/api/public/invite/enter", "/api/public/summit/scan", "/api/public/auth/google/start", "/api/public/auth/logto/start",
         "/api/public/auth/native/code", "/api/public/auth/native/register", "/api/public/auth/native/password/sign-in",
-        "/api/public/auth/native/password/reset", "/api/public/auth/native/email/sign-in",
+        "/api/public/auth/native/password/reset", "/api/public/auth/native/email/sign-in", "/api/public/auth/native/google/link",
         "/api/public/auth/native/phone/sign-in", "/api/public/auth/native/phone/bind", "/api/public/auth/native/migration");
     public ApiRateLimitFilter(){this(Clock.systemUTC());}
     public ApiRateLimitFilter(Clock clock){this(clock,null);}

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setAnalyticsEnabled, trackPageView } from '../src/shared/analytics/track'
 import { ApiError, resetCreatorSession, retryAfterSeconds } from '../src/shared/http/api-client'
-import { readNativeLoginStatus, registerWithEmail, resetEmailPassword, sendLoginCode, signInWithEmail, signInWithEmailCode, signInWithPhone } from '../src/modules/identity/api/native-login'
+import { linkGoogleWithEmailCode, readNativeLoginStatus, registerWithEmail, resetEmailPassword, sendLoginCode, signInWithEmail, signInWithEmailCode, signInWithPhone } from '../src/modules/identity/api/native-login'
 import { validNewPassword, loginCodeKey, nativeLoginError, resendSeconds } from '../src/modules/identity/model/native-login'
 import { callingCode, countryOptions, internationalPhone, internationalSmsPhone, phoneCountries, smsRegionAvailable } from '../src/modules/identity/model/international-phone'
 
@@ -26,6 +26,7 @@ describe('same-site sign-in', () => {
   it.each([
     ['password/sign-in', () => signInWithEmail('singer@example.com', '  Exact password 9  '), { email:'singer@example.com', password:'  Exact password 9  ' }, {authenticated:true}],
     ['email/sign-in', () => signInWithEmailCode('singer@example.com', '123456'), {email:'singer@example.com',code:'123456'}, {authenticated:true}],
+    ['google/link', () => linkGoogleWithEmailCode('singer@example.com', '123456'), {email:'singer@example.com',code:'123456'}, {authenticated:true}],
     ['register', () => registerWithEmail('singer@example.com','New password 9','123456'), {email:'singer@example.com',password:'New password 9',code:'123456'}, {authenticated:true}],
     ['password/reset', () => resetEmailPassword('singer@example.com','Reset password 9','123456'), {email:'singer@example.com',password:'Reset password 9',code:'123456'}, {reset:true}],
     ['phone/sign-in', () => signInWithPhone('+8613800123456','123456'), {phone:'+8613800123456',code:'123456'}, {authenticated:true}],
@@ -67,6 +68,8 @@ describe('same-site sign-in', () => {
   it('does not accept a redirect or incomplete result as successful local sign-in', async () => {
     mockServer({authorizationUrl:'https://provider.example/login'})
     await expect(signInWithEmail('singer@example.com','password')).rejects.toMatchObject({code:'INVALID_RESPONSE'})
+    mockServer({ sent: true })
+    await expect(linkGoogleWithEmailCode('singer@example.com', '123456')).rejects.toMatchObject({code:'INVALID_RESPONSE'})
     mockServer({sent:true})
     await expect(sendLoginCode('phone','+8613800123456','sign-in')).rejects.toMatchObject({code:'INVALID_RESPONSE'})
   })

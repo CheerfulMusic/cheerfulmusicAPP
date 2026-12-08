@@ -16,6 +16,7 @@ public interface IdentityApi {
     }
     /** Internal login hook: move only the authenticated browser guest collection to a verified account. */
     boolean claimGuestWorks(String currentToken, String sourceCreator, String targetCreator);
+    default boolean mayClaimGuestWorks(String creator) { return false; }
     record GoogleIdentity(String subjectHash, String email, String name) {}
     record Session(String token, String creatorId) {}
 }

@@ -26,6 +26,7 @@ map "$qf_id_private:$request_method:$request_uri" $qf_id_request_allowed {
     ~^1:GET:/oidc/(auth|me|userinfo)(\?.*)?$ 1;
     ~^1:POST:/oidc/token(\?.*)?$ 1;
     ~^1:GET:/api/users(\?.*)?$ 1;
+    ~^1:GET:/api/experience/interaction$ 1;
     ~^1:(POST|PUT):/api/experience(/|\?|$) 1;
     ~^1:GET:/(sign-in|register|forgot-password|consent|callback|experience|interaction|unknown-session)(/|\?|$) 1;
 }
