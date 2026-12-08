@@ -28,7 +28,9 @@ public final class AiCapacity {
     }
 
     public Limits limits(Lane lane) {
-        return new Limits(value(lane, "running", 1000), value(lane, "backlog", 200),
+        int running = value(lane, "running", 1000);
+        if (lane != Lane.LYRICS && running > 1000) throw new IllegalArgumentException("Invalid AI queue limits");
+        return new Limits(running, value(lane, "backlog", 200),
             Duration.ofSeconds(value(lane, "queue-timeout-seconds", lane == Lane.AGENT ? 35 : 120)));
     }
 
@@ -38,7 +40,7 @@ public final class AiCapacity {
 
     int threads(Lane lane, Stage stage) {
         int count = value(lane, stage.name().toLowerCase(Locale.ROOT) + "-threads", stage == Stage.START ? 32 : 8);
-        if (count < 1 || count > 256) throw new IllegalArgumentException("Invalid AI worker thread count");
+        if (count < 1 || count > (lane == Lane.LYRICS ? 2048 : 256)) throw new IllegalArgumentException("Invalid AI worker thread count");
         return count;
     }
 

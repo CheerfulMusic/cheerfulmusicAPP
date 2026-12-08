@@ -88,6 +88,7 @@ public final class AiCapacityWorker implements AutoCloseable, TaskEventHandler {
     }
 
     public void start() {
+        for (var handler : handlers) queue.ensureCapacity(handler.lane(), capacity.limits(handler.lane()));
         started = true;
         for (var pool : pools) scheduler.scheduleWithFixedDelay(() -> guard(() -> dispatch(pool)), 0, 150, TimeUnit.MILLISECONDS);
         if (!pools.isEmpty()) {

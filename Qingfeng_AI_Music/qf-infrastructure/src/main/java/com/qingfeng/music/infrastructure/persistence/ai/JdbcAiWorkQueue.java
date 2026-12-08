@@ -34,7 +34,7 @@ public final class JdbcAiWorkQueue {
     }
     public record Limits(int running, int backlog, Duration maxWait) {
         public Limits {
-            if (running < 1 || running > 1000 || backlog < 0 || backlog > 1000
+            if (running < 1 || running > 10000 || backlog < 0 || backlog > 1000
                     || maxWait.isNegative() || maxWait.isZero()) {
                 throw new IllegalArgumentException("Invalid AI queue limits");
             }
@@ -42,6 +42,24 @@ public final class JdbcAiWorkQueue {
     }
     public record Job(String id, Lane lane, String scope, String requestKey, String owner, String fingerprint,
                       String payload, State state, Stage stage, String errorCode, String token, Instant queueUntil) {}
+    /** Grow only permit metadata; occupied slots and business records are never replaced or removed. */
+    public void ensureCapacity(Lane lane, Limits limits) {
+        for (String purpose : List.of("ACTIVE", "EXECUTE")) {
+            int required = limits.running() + (purpose.equals("ACTIVE") ? limits.backlog() : 0);
+            int next = db.queryForObject("SELECT COALESCE(MAX(slot_no),-1)+1 FROM ai_capacity_slot WHERE lane=? AND purpose=?",
+                Integer.class, lane.name(), purpose);
+            while (next < required) {
+                int end = Math.min(required, next + 256);
+                var rows = new ArrayList<Object[]>();
+                for (int slot = next; slot < end; slot++) rows.add(new Object[]{lane.name(), purpose, slot});
+                // Concurrent starts may insert the same empty permit. Never overwrite its job_id.
+                db.batchUpdate("INSERT INTO ai_capacity_slot(lane,purpose,slot_no) VALUES(?,?,?) "
+                    + "ON DUPLICATE KEY UPDATE slot_no=slot_no", rows);
+                next = end;
+            }
+        }
+    }
+
     public record Counts(long queued, long running, long unknown) {}
     public record Recovery(State state, Stage next, String error) {
         public static Recovery unknown() { return new Recovery(State.UNKNOWN, null, "AI_OUTCOME_UNKNOWN"); }

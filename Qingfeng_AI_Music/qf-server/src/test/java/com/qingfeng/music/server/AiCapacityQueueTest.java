@@ -44,6 +44,40 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class AiCapacityQueueTest {
     private static final Limits SMALL = new Limits(1, 1, Duration.ofMinutes(10));
 
+    @Test void expandedLyricsCapacityPreservesLeasesAndIsIdempotent() {
+        DataSource data = new DriverManagerDataSource("jdbc:h2:mem:expanded_" + UUID.randomUUID()
+            + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        var db = schema(data);
+        var queue = queue(data);
+        String owner = creator(db);
+        queue.submit(Lane.LYRICS, owner, owner, owner, "lyrics", SMALL, ignored -> {});
+        var active = queue.claim(Lane.LYRICS, Stage.START, SMALL).orElseThrow();
+        var larger = new Limits(10000,1000,Duration.ofMinutes(10));
+        queue.ensureCapacity(Lane.LYRICS, larger);
+        queue.ensureCapacity(Lane.LYRICS, larger);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_capacity_slot WHERE lane='LYRICS' AND purpose='EXECUTE'",Integer.class)).isEqualTo(10000);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_capacity_slot WHERE lane='LYRICS' AND purpose='ACTIVE'",Integer.class)).isEqualTo(11000);
+        assertThat(queue.renew(active)).isTrue();
+        queue.finish(active,State.SUCCEEDED,null);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ai_capacity_slot WHERE job_id IS NOT NULL",Integer.class)).isZero();
+        db.update("UPDATE ai_capacity_slot SET job_id=CONCAT('busy-',slot_no) WHERE lane='LYRICS' AND purpose='EXECUTE' AND slot_no<1000");
+        String nextOwner=creator(db);
+        var submitted=queue.submit(Lane.LYRICS,nextOwner,nextOwner,nextOwner,"expanded",larger,ignored->{});
+        var beyondOriginal=queue.claim(Lane.LYRICS,Stage.START,larger).orElseThrow();
+        assertThat(beyondOriginal.id()).isEqualTo(submitted.id());
+        assertThat(db.queryForObject("SELECT slot_no FROM ai_capacity_slot WHERE lane='LYRICS' AND purpose='EXECUTE' AND job_id=?",
+            Integer.class,beyondOriginal.id())).isGreaterThanOrEqualTo(1000);
+        queue.ensureCapacity(Lane.LYRICS,SMALL);
+        assertThat(queue.renew(beyondOriginal)).isTrue();
+        queue.finish(beyondOriginal,State.SUCCEEDED,null);
+        var settings=new AiCapacity(new MockEnvironment()
+            .withProperty("qingfeng.ai.capacity.lyrics.running","10000")
+            .withProperty("qingfeng.ai.capacity.lyrics.start-threads","2048"));
+        assertThat(settings.limits(Lane.LYRICS).running()).isEqualTo(10000);
+        assertThatThrownBy(()->new AiCapacity(new MockEnvironment()
+            .withProperty("qingfeng.ai.capacity.cover.running","10000"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void reserveAndRetryAreAtomicAndClaimsAreFenced() {
         DataSource data = new DriverManagerDataSource("jdbc:h2:mem:ai_" + UUID.randomUUID()
             + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
