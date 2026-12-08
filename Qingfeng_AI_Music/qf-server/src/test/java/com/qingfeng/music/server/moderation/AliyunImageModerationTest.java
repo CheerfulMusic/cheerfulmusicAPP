@@ -71,10 +71,11 @@ class AliyunImageModerationTest {
         when(oss.putObject(anyString(), anyString(), any(InputStream.class), any(ObjectMetadata.class)))
                 .thenThrow(expired).thenReturn(null);
         var gateway = new AliyunImageModeration(new MockEnvironment(), new ObjectMapper(), client, (token, options) -> oss);
-        var error = assertThrows(DomainException.class,
-                () -> gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg"));
-        assertEquals("IMAGE_REVIEW_UNAVAILABLE", error.code());
-        assertFalse(error.getMessage().contains("signed URL"));
+        var error = gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg");
+        assertEquals(PROCESSING, error.status());
+        assertEquals("SecurityTokenExpired", error.errorCode());
+        assertTrue(error.retryable());
+        assertFalse(error.labels().contains("signed URL"));
         assertEquals(APPROVED, gateway.check(ImageModerationGateway.Kind.DISTRIBUTION_COVER, new byte[]{1}, "image/jpeg").status());
         verify(client, times(2)).describeUploadTokenWithOptions(any());
         verify(oss, times(2)).shutdown();
@@ -85,6 +86,20 @@ class AliyunImageModerationTest {
         assertEquals(5500, options.getReadTimeout());
         assertFalse(options.getAutoretry());
         assertEquals(1, options.getMaxAttempts());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"403,true", "405,true", "408,false", "500,true", "407,false"})
+    void serviceErrorsHaveSafeRetryPolicyAndNeverBecomeContentRejection(int code, boolean retryable) throws Exception {
+        var client = mock(Client.class);
+        var oss = mock(OSS.class);
+        when(client.describeUploadTokenWithOptions(any())).thenReturn(token());
+        when(client.imageModerationWithOptions(any(), any())).thenReturn(response(200, code, "none"));
+        var gateway = new AliyunImageModeration(new MockEnvironment(), new ObjectMapper(), client, (token, options) -> oss);
+        var result = gateway.check(ImageModerationGateway.Kind.SONG_COVER, new byte[]{1}, "image/jpeg");
+        assertEquals(PROCESSING, result.status());
+        assertEquals("PROVIDER_" + code, result.errorCode());
+        assertEquals(retryable, result.retryable());
     }
 
     private static DescribeUploadTokenResponse token() {

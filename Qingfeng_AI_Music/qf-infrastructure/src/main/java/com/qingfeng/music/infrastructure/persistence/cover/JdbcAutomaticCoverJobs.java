@@ -422,4 +422,8 @@ public final class JdbcAutomaticCoverJobs {
             update(job, job.state(), "COVER_DONE", null, "", job.attempts(), 0);
         });
     }
+
+    public void awaitImageReview(Job job) {
+        update(job, job.state(), job.state(), "IMAGE_REVIEW_PENDING", job.url(), job.attempts(), 30);
+    }
 }

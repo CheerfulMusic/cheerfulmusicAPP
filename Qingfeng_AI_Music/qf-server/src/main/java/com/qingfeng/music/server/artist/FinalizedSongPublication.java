@@ -123,7 +123,7 @@ public class FinalizedSongPublication {
             var recording = media.finalizeVersion(owner, work, asset, version, workVersion, title);
             var cover = covers.state(owner, work);
             var review = latestReview(owner, work);
-            String next = review != null && "PENDING".equals(review.state()) ? WAITING
+            String next = review != null && java.util.Set.of("PENDING","PROCESSING").contains(review.state()) ? WAITING
                     : review != null && "REJECTED".equals(review.state()) ? REJECTED : READY;
             var intent = new Intent(asset, confirmation, WAITING.equals(next) ? review.id() : null,
                     cover.version(), cover.currentCoverId());
@@ -256,7 +256,7 @@ public class FinalizedSongPublication {
     private Review latestReview(String owner, String work) {
         if (!moderationEnabled) return null;
         return db.query("""
-                SELECT id,status FROM image_moderation WHERE creator_id=? AND target_id=? AND kind='SONG_COVER'
+                SELECT id,status FROM image_moderation WHERE creator_id=? AND target_id=? AND kind='SONG_COVER' AND generated_candidate=FALSE
                 ORDER BY queue_position DESC LIMIT 1
                 """, (row, index) -> new Review(row.getString(1), row.getString(2)), owner, work).stream().findFirst().orElse(null);
     }

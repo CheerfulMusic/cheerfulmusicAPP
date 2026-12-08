@@ -89,10 +89,10 @@ onMounted(load)
     <h2>{{ names[selected.kind] }}</h2>
     <p>用户 {{ selected.owner }} · 记录 {{ selected.target }}</p>
     <img v-if="client.imageReviewPreview" :key="selected.id" :src="client.imageReviewPreview(selected.id)" alt="待审核图片" @load="previewLoaded = true">
-    <label>审核备注（选填）<textarea v-model="note" maxlength="300" rows="2" :disabled="busy"/></label>
+    <label>给用户的复核说明（会显示给用户）<textarea v-model="note" maxlength="300" rows="2" :disabled="busy" placeholder="例如：图片含有不适宜的元素，请换一张清晰、适合公开展示的封面。"/></label>
     <div class="review-actions">
       <button type="button" :disabled="busy" @click="open()">关闭</button>
-      <button type="button" :disabled="busy || !previewLoaded" @click="decide(false)">拒绝</button>
+      <button type="button" :disabled="busy || !previewLoaded || !note.trim()" @click="decide(false)">拒绝</button>
       <button type="button" class="primary" :disabled="busy || !previewLoaded" @click="decide(true)">通过</button>
     </div>
   </section>

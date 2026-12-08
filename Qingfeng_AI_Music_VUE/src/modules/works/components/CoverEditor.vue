@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
-import { getImageReviews, imageReviewMessage, imageReviewStatus, type ImageReviewStatus } from '../../../shared/http/image-reviews'
+import { imageReviewStatus, type ImageReviewStatus } from '../../../shared/http/image-reviews'
+import ImageReviewNotice from '../../../shared/media/ImageReviewNotice.vue'
 import { formatDate, t } from '../../../shared/i18n'
 import { decodeUploadImage, encodeUploadJpeg, imageUploadAccept } from '../../../shared/media/image-upload'
 import { getUsage } from '../api/detail'
@@ -21,6 +22,9 @@ const decoding = ref(false)
 const loading = ref(false)
 const error = ref('')
 const review = ref<ImageReviewStatus>()
+const reviewRefresh = ref(0)
+const reviewCover = ref<string>()
+const reviewVisible = ref(true)
 const prompt = ref('')
 const remaining = ref<number>()
 const currentCover = computed(() => coverUrl(props.workId, props.state?.currentCoverId))
@@ -59,6 +63,7 @@ function draw() {
 
 watch([zoom, x, y], () => {
   uploadedId = undefined
+  if (image.value) reviewVisible.value = false
   draw()
 })
 
@@ -81,6 +86,8 @@ async function choose(event: Event) {
     uploadedId = undefined
     image.value?.release()
     image.value = next
+    reviewVisible.value = false
+    review.value = undefined
     zoom.value = 1
     x.value = 50
     y.value = 50
@@ -103,8 +110,7 @@ async function refreshCovers() {
 }
 
 async function refreshReview() {
-  const statuses = await getImageReviews(props.workId)
-  if (statuses && mounted) review.value = statuses.find(item => item.kind === 'SONG_COVER')?.status
+  reviewRefresh.value++
 }
 
 async function load() {
@@ -138,6 +144,7 @@ async function apply(id: string | null) {
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '封面应用失败'
+    if (imageReviewStatus(cause)) { review.value = imageReviewStatus(cause); reviewCover.value = id || undefined; reviewVisible.value = true; reviewRefresh.value++ }
     await refreshCovers().catch(() => undefined)
   } finally { busy.value = false }
 }
@@ -164,6 +171,11 @@ async function upload() {
     const status = imageReviewStatus(cause)
     if (status) {
       review.value = status
+      reviewCover.value = undefined
+      reviewVisible.value = true
+      reviewRefresh.value++
+      await nextTick()
+      dialog.value?.querySelector<HTMLElement>('.image-review-notice')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
     } else {
       error.value = cause instanceof Error ? cause.message : '封面上传失败'
     }
@@ -257,10 +269,7 @@ onBeforeUnmount(() => {
       <p v-if="published" class="save-info">{{ t('保存后将同步更新歌手主页和广场搜索结果里的歌曲封面。') }}</p>
       <p v-if="!state && loading" role="status">{{ t('正在读取封面…') }}</p>
       <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
-      <p v-if="imageReviewMessage(review)" class="notice" role="status">
-        {{ t(imageReviewMessage(review)) }}
-        <button v-if="review === 'PENDING'" type="button" :disabled="busy || loading" @click="load">{{ t('刷新审核状态') }}</button>
-      </p>
+      <ImageReviewNotice v-if="reviewVisible" :target="workId" kind="SONG_COVER" :cover-id="reviewCover" :refresh-key="reviewRefresh" :fallback-status="review" @changed="refreshCovers().catch(() => undefined)"/>
       <button v-if="!state && !loading" type="button" class="button secondary" @click="load">{{ t('重试') }}</button>
 
       <details v-if="state" class="cover-ai">

@@ -196,7 +196,7 @@ async function loadFinalizationContext() {
     const previousVersion=previous ? (versionNumbers.value.get(previous.assetId)
       ?? (await listAudio(target.asset.workId)).find(item=>item.id===previous.assetId)?.versionNumber ?? undefined) : undefined
     if(finalization.value!==target)return
-    finalizationContext.value={publication,previousVersion,coverReview:reviews?.find(review=>review.kind==='SONG_COVER')?.status}
+    finalizationContext.value={publication,previousVersion,coverReview:reviews?.find(review=>review.kind==='SONG_COVER' && !review.generated)?.status}
   } catch {
     if(finalization.value===target)finalizationContext.value=undefined
   } finally {
@@ -823,7 +823,7 @@ async function backToStory(){
         }) }}</p>
         <p>{{ t(finalizationContext.publication.summitWork ? '发布后，访客可在峰会现场作品区、广场和歌手主页试听。' : '发布后，访客可在广场和歌手主页试听。') }}</p>
         <p v-if="finalizationContext.publication.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
-        <p v-if="finalizationContext.coverReview==='PENDING'">{{ t('封面正在审核，通过后会自动发布到广场。') }}</p>
+        <p v-if="['PENDING','PROCESSING'].includes(finalizationContext.coverReview || '')">{{ t('封面正在审核，通过后会自动发布到广场。') }}</p>
         <p v-else-if="finalizationContext.coverReview==='REJECTED'">{{ t('封面未通过审核。你可以先定稿，更换封面后再发布。') }}</p>
         <label v-if="!finalizationContext.publication.profileReady" class="publication-name">{{ t('艺名') }}
           <input v-model="finalizationStageName" required maxlength="30" :disabled="finalizing">

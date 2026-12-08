@@ -47,6 +47,8 @@ class ImageModerationReviewController {
     @PutMapping("/{id}")
     ResponseEntity<Void> decide(Authentication auth, @PathVariable String id, @Valid @RequestBody Decision decision) {
         var reviewer = requireReviewer(auth);
+        if (Boolean.FALSE.equals(decision.approve()) && (decision.note() == null || decision.note().isBlank()))
+            throw new com.qingfeng.music.common.exception.DomainException("INVALID_IMAGE_REVIEW_NOTE", "拒绝时请填写给用户的复核说明。");
         images.decide(id, decision.approve(), reviewer.id(), decision.note());
         return ResponseEntity.noContent().build();
     }

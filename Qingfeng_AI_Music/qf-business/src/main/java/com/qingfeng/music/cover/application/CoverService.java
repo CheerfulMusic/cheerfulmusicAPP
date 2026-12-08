@@ -19,6 +19,9 @@ public class CoverService implements CoverApi,SharedCoverAccess {
   void submit(String owner, String work, String requestKey, String source, String prompt, Runnable insert);
  }
  private EditQueue editQueue;
+ private java.util.function.BiFunction<String,String,String> imageReview = (work,cover) -> "APPROVED";
+ public CoverService withImageReview(java.util.function.BiFunction<String,String,String> review) { imageReview=review;return this; }
+ public String reviewStatus(String work,String cover) { return imageReview.apply(work,cover); }
  public CoverService withEditQueue(EditQueue queue) {
   this.editQueue = queue;
   return this;
@@ -37,9 +40,10 @@ public class CoverService implements CoverApi,SharedCoverAccess {
  public Asset archiveGenerated(String owner,String work,String candidate,String outbox,String token,CoverFileStore.Source source)throws IOException {
   works.get(owner,work);
   var existing=repo.findGenerated(work,candidate);
-  if(existing.isPresent())return existing.get().asset();
+  if(existing.isPresent()){reviewStatus(work,existing.get().asset().id());return existing.get().asset();}
   var file=files.stageGenerated(work,candidate,source);
-  return repo.registerGenerated(owner,work,candidate,outbox,token,file,limit).asset();
+  var asset=repo.registerGenerated(owner,work,candidate,outbox,token,file,limit).asset();
+  reviewStatus(work,asset.id());return asset;
  }
  public Asset saveGenerated(String owner,String work,String job,String title,InputStream input){
   works.get(owner,work);return save(work,input,"AUTO",job,title).asset();
@@ -64,6 +68,7 @@ public class CoverService implements CoverApi,SharedCoverAccess {
     discardIfRolledBack(saved.key());
     committed=saved.size();
    }
+   if(!"UPLOADED".equals(origin))reviewStatus(work,result.asset().id());
    return result;
   }
   catch(IOException e){throw new DomainException("COVER_STORAGE_UNAVAILABLE","封面保存失败，请稍后重试");}
@@ -79,11 +84,18 @@ public class CoverService implements CoverApi,SharedCoverAccess {
  }
  public State select(String owner,String work,String id,long version){
         works.requireAdjustmentAccess(owner,work);
-        works.get(owner,work);if(id!=null)find(work,id);if(!repo.select(work,id,version))throw new DomainException("COVER_VERSION_CONFLICT","另一页面已修改封面，请刷新后重试");return state(owner,work);}
+        works.get(owner,work);if(id!=null){find(work,id);requireReviewed(work,id);}
+        if(!repo.select(work,id,version))throw new DomainException("COVER_VERSION_CONFLICT","另一页面已修改封面，请刷新后重试");return state(owner,work);}
  public String current(String work){return repo.selection(work).id();}
- public Content open(String owner,String work,String id){works.get(owner,work);return content(work,id);}
- public Content content(String work,String id){var stored=find(work,id);return new Content(stored.bytes(),"image/jpeg","cover.jpg",()->files.open(stored.key()));}
- public MediaApi.MediaRef ref(String work,String id){var stored=find(work,id);return new MediaApi.MediaRef(stored.key(),stored.bytes(),"image/jpeg","cover.jpg");}
+ public Content open(String owner,String work,String id){works.get(owner,work);return privateContent(work,id);}
+ public Content content(String work,String id){requireReviewed(work,id);return privateContent(work,id);}
+ private Content privateContent(String work,String id){var stored=find(work,id);return new Content(stored.bytes(),"image/jpeg","cover.jpg",()->files.open(stored.key()));}
+ public MediaApi.MediaRef ref(String work,String id){requireReviewed(work,id);var stored=find(work,id);return new MediaApi.MediaRef(stored.key(),stored.bytes(),"image/jpeg","cover.jpg");}
+ private void requireReviewed(String work,String id){
+  String review=reviewStatus(work,id);
+  if(!"APPROVED".equals(review))throw new DomainException("REJECTED".equals(review)||"SUPERSEDED".equals(review)?"IMAGE_REVIEW_REJECTED":"IMAGE_REVIEW_PENDING",
+    "REJECTED".equals(review)||"SUPERSEDED".equals(review)?"图片未通过审核，请查看审核说明或更换图片。":"图片正在审核，审核通过后可使用。");
+ }
  private CoverRepository.Stored find(String work,String id){return repo.find(work,id).orElseThrow(()->new DomainException("COVER_NOT_FOUND","封面不存在"));}
  @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
  public Edit edit(String owner,String work,String source,String prompt,String key){
