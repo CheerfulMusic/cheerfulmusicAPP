@@ -41,6 +41,7 @@ import static org.mockito.Mockito.*;
 /** Real HTTP Experience/OIDC/ES384 protocol fixture; no real messages, passwords or provider credentials. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
     "spring.datasource.url=jdbc:h2:mem:native_auth;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+    "qingfeng.auth.rate-limit.http-write-ip-per-minute=300",
     "qingfeng.auth.logto.email-enabled=true","qingfeng.auth.logto.phone-enabled=true","qingfeng.auth.logto.phone-international-enabled=true",
     "qingfeng.auth.sms-bridge.enabled=true","qingfeng.auth.sms-bridge.bearer-secret=fixture_bridge_secret_with_at_least_43_safe_characters",
     "qingfeng.auth.sms-bridge.international.enabled=true","qingfeng.auth.sms-bridge.international.allowed-regions=GB",

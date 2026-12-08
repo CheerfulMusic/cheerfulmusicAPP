@@ -17,6 +17,8 @@ export function nativeLoginError(code?: string, status?: number): string {
   if (code === 'LOGIN_PASSWORD_REJECTED') return '认证服务未接受此密码，请确认长度为8至128位后重试。'
   if (code === 'LOGIN_ACCOUNT_CONFLICT') return '该账号已有登录记录，请使用原有方式登录。'
   if (code === 'LOGIN_ACCOUNT_REVIEW') return '暂时无法确认账号归属，请使用原登录方式或联系支持。'
+  if (code === 'LOGIN_REGISTRATION_CLOSED') return '新用户注册暂未开放，请稍后再试。'
+  if (code === 'LOGIN_PHONE_REGISTRATION_UNAVAILABLE') return '暂不支持手机号注册，请使用邮箱注册。'
   if (code === 'LOGIN_REGION_UNAVAILABLE') return '该地区短信暂未开通。'
   if (code === 'LOGIN_DIRECTORY_BUSY' && status === 429) return '登录请求较多，请稍后重试。'
   if (code === 'LOGIN_RATE_LIMITED' || status === 429) return '操作过于频繁，请稍后重试。'
