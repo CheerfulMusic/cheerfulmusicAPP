@@ -1,6 +1,7 @@
 # Explicit production capacity profile; load on every API and lyric worker.
 # Limits verified against the production GPT 6.2 response headers on 2026-12-08.
 # This is a quota ceiling, not a paid traffic generator or a throughput certificate.
+qingfeng.singer.limited=false
 qingfeng.providers.openai.model=gpt-6.2-sol
 qingfeng.lyrics.openai.model=gpt-6.2-sol
 qingfeng.lyrics.provider=openai
