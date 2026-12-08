@@ -98,12 +98,38 @@ public final class LogtoNativeClient {
 
     public Interaction begin(String event) {
         var flow=new Interaction(newCookies(), token(), token(), token());
-        String query="response_type=code&client_id="+encode(registration.getClientId())
+        follow(flow, URI.create(registration.getProviderDetails().getAuthorizationUri()+"?"+authorizationQuery(flow)), false);
+        api(flow.cookies,"PUT","/api/experience",Map.of("interactionEvent",event));
+        return flow;
+    }
+
+    private String authorizationQuery(Interaction flow) {
+        return "response_type=code&client_id="+encode(registration.getClientId())
             +"&redirect_uri="+encode(registration.getRedirectUri())+"&scope=openid%20profile%20email%20phone"
             +"&state="+encode(flow.state)+"&nonce="+encode(flow.nonce)
             +"&code_challenge_method=S256&code_challenge="+encode(digest(flow.verifier))+"&prompt=login";
-        follow(flow, URI.create(registration.getProviderDetails().getAuthorizationUri()+"?"+query), false);
-        api(flow.cookies,"PUT","/api/experience",Map.of("interactionEvent",event));
+    }
+
+    Interaction beginGoogle(String idToken) {
+        if (idToken==null || idToken.isBlank()) throw unavailable();
+        var flow=new Interaction(newCookies(),token(),token(),token());
+        URI authorization=URI.create(registration.getProviderDetails().getAuthorizationUri());
+        // Logto's external Google One Tap initiation creates the short-lived CSRF binding.
+        // Send the verified credential in the form body so it never appears in the request URL.
+        String form=authorizationQuery(flow)+"&google_one_tap_credential="+encode(idToken);
+        var request=HttpRequest.newBuilder(authorization).timeout(Duration.ofSeconds(15))
+            .header("Content-Type","application/x-www-form-urlencoded")
+            .POST(HttpRequest.BodyPublishers.ofString(form)).build();
+        var response=send(flow.cookies,request);
+        if (response.statusCode()!=302 && response.statusCode()!=303) throw unavailable();
+        URI next=authorization.resolve(response.headers().firstValue("location").orElseThrow(LogtoNativeClient::unavailable));
+        checkProvider(next);
+        if (!"/direct/social/google".equals(next.getRawPath())) throw unavailable();
+        boolean bound=flow.cookies.getCookieStore().get(origin).stream()
+            .anyMatch(cookie -> "_logto_google_one_tap_credential".equals(cookie.getName()) && !cookie.hasExpired()
+                && MessageDigest.isEqual(idToken.getBytes(StandardCharsets.UTF_8),cookie.getValue().getBytes(StandardCharsets.UTF_8)));
+        if (!bound) throw unavailable();
+        api(flow.cookies,"PUT","/api/experience",Map.of("interactionEvent","SignIn"));
         return flow;
     }
 

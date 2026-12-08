@@ -31,23 +31,9 @@ public final class LogtoCanaryLease implements AutoCloseable {
     }
 
     public static LogtoCanaryLease connect(StringRedisTemplate state, String leaseId, String username, String password) {
-        if (!leaseId.matches("[0-9a-f]{32}") || username.isBlank() || password.isBlank())
+        if (!leaseId.matches("[0-9a-f]{32}"))
             throw new IllegalStateException("Logto canary requires a fresh activation ID and a read-only Redis login");
-        if (!(state.getConnectionFactory() instanceof LettuceConnectionFactory upstream)
-                || !upstream.getClientConfiguration().isUseSsl()
-                || upstream.getClientConfiguration().getVerifyMode() != SslVerifyMode.FULL
-                || upstream.getClientConfiguration().getRedisCredentialsProviderFactory().isPresent()
-                || upstream.getStandaloneConfiguration() == null
-                || upstream.getClusterConfiguration() != null || upstream.getSentinelConfiguration() != null)
-            throw new IllegalStateException("The canary lease requires the private standalone Redis TLS profile");
-        var source = upstream.getStandaloneConfiguration();
-        if (username.equals(source.getUsername()))
-            throw new IllegalStateException("The canary Redis activation identity must be separate from login state");
-        var target = new RedisStandaloneConfiguration(source.getHostName(), source.getPort());
-        target.setDatabase(source.getDatabase());
-        target.setUsername(username);
-        target.setPassword(RedisPassword.of(password));
-        var connection = new LettuceConnectionFactory(target, upstream.getClientConfiguration());
+        var connection = observationConnection(state, username, password);
         try {
             connection.afterPropertiesSet();
             return new LogtoCanaryLease(new StringRedisTemplate(connection), leaseId, connection::destroy);
@@ -55,6 +41,26 @@ public final class LogtoCanaryLease implements AutoCloseable {
             connection.destroy();
             throw failure;
         }
+    }
+
+    static LettuceConnectionFactory observationConnection(StringRedisTemplate state, String username, String password) {
+        if (username.isBlank() || password.isBlank())
+            throw new IllegalStateException("Login observation requires a read-only Redis login");
+        if (!(state.getConnectionFactory() instanceof LettuceConnectionFactory upstream)
+                || !upstream.getClientConfiguration().isUseSsl()
+                || upstream.getClientConfiguration().getVerifyMode() != SslVerifyMode.FULL
+                || upstream.getClientConfiguration().getRedisCredentialsProviderFactory().isPresent()
+                || upstream.getStandaloneConfiguration() == null
+                || upstream.getClusterConfiguration() != null || upstream.getSentinelConfiguration() != null)
+            throw new IllegalStateException("Login observation requires the private standalone Redis TLS profile");
+        var source = upstream.getStandaloneConfiguration();
+        if (username.equals(source.getUsername()))
+            throw new IllegalStateException("The Redis observation identity must be separate from login state");
+        var target = new RedisStandaloneConfiguration(source.getHostName(), source.getPort());
+        target.setDatabase(source.getDatabase());
+        target.setUsername(username);
+        target.setPassword(RedisPassword.of(password));
+        return new LettuceConnectionFactory(target, upstream.getClientConfiguration());
     }
 
     boolean active() {

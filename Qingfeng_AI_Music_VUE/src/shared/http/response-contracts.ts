@@ -256,9 +256,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path.split('?')[0]==='app/credits/history')return method==='GET'&&obj(value)&&Number.isSafeInteger(value.balance)
   &&obj(value.summary)&&['charged','returned','spent'].every(k=>Number.isSafeInteger((value.summary as Record<string,unknown>)[k]))
   &&Number.isSafeInteger(value.total)&&Number(value.total)>=0&&Number.isSafeInteger(value.page)&&Number(value.page)>=0&&value.pageSize===20
+  &&(value.nextCursor===null||typeof value.nextCursor==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(value.nextCursor))
   &&Array.isArray(value.items)&&value.items.length<=20&&value.items.every(v=>obj(v)&&typeof v.id==='string'&&/^[a-f0-9]{64}$/.test(v.id)
     &&['MUSIC','LYRICS','REWRITE','DOWNLOAD','COVER','TIMING','VIDEO','AVATAR','ASSISTANT','OTHER','INCOME','ADJUSTMENT','TOPUP','GIFT','MEMBERSHIP','REFUND'].includes(String(v.kind))
-    &&['COMPLETED','PROCESSING','REFUNDED','REFUND_PENDING','RECORDED'].includes(String(v.status))
+    &&['COMPLETED','PROCESSING','REFUNDED','REFUND_PENDING','RECORDED','SCHEDULED','ACTIVE','EXPIRED','UNAVAILABLE','ACTION_REQUIRED'].includes(String(v.status))
+    &&['availableFrom','availableUntil'].every(k=>v[k]===null||typeof v[k]==='string'&&Number.isFinite(Date.parse(v[k] as string)))
     &&['amount','charged','returned'].every(k=>Number.isSafeInteger(v[k]))&&Number(v.charged)>=0&&Number(v.returned)>=0
     &&typeof v.createdAt==='string'&&Number.isFinite(Date.parse(v.createdAt))&&(v.returnedAt===null||typeof v.returnedAt==='string'&&Number.isFinite(Date.parse(v.returnedAt)))
     &&(v.workId===null||typeof v.workId==='string'&&/^[a-f0-9-]{36}$/i.test(v.workId))&&(v.workTitle===null||typeof v.workTitle==='string')&&typeof v.workDeleted==='boolean')
@@ -303,6 +305,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
    return obj(value)&&text(value.status)&&str(value.text)&&list(value.lines,v=>obj(v)&&str(v.text)&&num(v.start)&&num(v.end))&&typeof value.canSync==='boolean'
  if(/\/lyrics\/generate(?:-photo)?$/.test(path)&&method==='POST')return httpStatus===202?lyricReceipt(value):revision(value)
  if(/\/lyrics(?:\/[^/]+(?:\/confirm)?)?$/.test(path)||/\/lyrics\/generate$/.test(path))return method==='GET'&&path.endsWith('/lyrics')?list(value,revision):revision(value)
+ if(/\/audio\/[^/]+\/title$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&text(value.finalizedTitle)&&value.id===path.split('/').at(-2)
  if(/\/audio\/[^/]+\/note$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&str(value.note)&&num(value.noteVersion)&&value.id===path.split('/').at(-2)
  if(/^app\/works\/[^/]+\/audio\/finalize-publication(?:\/[^/]+)?$/.test(path))
   return ['GET','DELETE'].includes(method)&&obj(value)&&finalizationIntent(value.intent)

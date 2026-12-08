@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 
 @ActiveProfiles("test")
 @Import(GenerationSubmissionIntegrationTest.Providers.class)
-@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V88__image_review_recovery.sql"},
+@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql"},
         statements = "CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))",
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
@@ -97,6 +97,26 @@ class FinalizedSongPublicationIntegrationTest {
         assertEquals(v2.id(), replacement.publication().song().assetId());
         assertTrue(replacement.publication().song().version() > first.publication().song().version());
         assertEquals("Test title", media.get(song.owner(), song.work().id(), v1.id()).finalizedTitle());
+    }
+
+    @Test void renamesAFinalizedRecordingUntilFirstDiscoverPublication() throws Exception {
+        var song = song();
+        var recording = recording(song);
+        var work = song.work().id();
+        var original = publications.finalizePrivately(song.owner(), work, recording.id(),
+                recording.versionNumber(), song.work().version(), "Original title");
+        assertFalse(original.discoverTitleLocked());
+        var renamed = publications.rename(song.owner(), work, recording.id(), "Original title", " New title ");
+        assertEquals("New title", renamed.finalizedTitle());
+        assertEquals("SONG_FINALIZATION_CONFLICT", assertThrows(DomainException.class, () ->
+                publications.rename(song.owner(), work, recording.id(), "Original title", "Stale title")).code());
+        publications.confirm(song.owner(), work, recording.id(), recording.versionNumber(),
+                song.work().version(), "New title", confirmation(null));
+        assertEquals("New title", artists.selection(song.owner(), work).song().title());
+        artists.makePrivate(song.owner(), work);
+        assertTrue(media.get(song.owner(), work, recording.id()).discoverTitleLocked());
+        assertEquals("SONG_TITLE_LOCKED", assertThrows(DomainException.class, () ->
+                publications.rename(song.owner(), work, recording.id(), "New title", "Changed title")).code());
     }
 
     @Test void approvalPublishesOnlyTheConfirmedVersionAndApprovedCover() throws Exception {
@@ -224,6 +244,13 @@ class FinalizedSongPublicationIntegrationTest {
         String work = song.work().id();
         publications.finalizePrivately(song.owner(), work, asset.id(), asset.versionNumber(), song.work().version(), "Test title");
         assertNotNull(shares.create(owner, work, new ShareController.Request(song.revision(), asset.id(), null, true)).songId());
+
+        var source = shares.videoSource(owner,work,asset.id());
+        assertEquals(HttpStatus.OK,source.getStatusCode());
+        assertNull(source.getHeaders().getLocation());
+        try(var input=source.getBody().getInputStream()) { assertArrayEquals(wave.toByteArray(),input.readAllBytes()); }
+        assertThrows(DomainException.class,()->shares.videoSource(
+                new CreatorPrincipal(identity.create().creatorId()),work,asset.id()));
 
         var cardImage = new BufferedImage(1080, 1920, BufferedImage.TYPE_INT_RGB);
         var png = new ByteArrayOutputStream();

@@ -16,8 +16,9 @@ public class CreditsController {
     public com.qingfeng.music.server.query.CreditHistoryQuery.Page history(@AuthenticationPrincipal CreatorPrincipal creator,
         @RequestParam java.time.Instant from,@RequestParam java.time.Instant to,
         @RequestParam(defaultValue="CONSUMPTION") String scope,@RequestParam(defaultValue="ALL") String kind,
-        @RequestParam(defaultValue="ALL") String state,@RequestParam(defaultValue="0") int page) {
-        return history.list(creator.id(),from,to,scope,kind,state,page);
+        @RequestParam(defaultValue="ALL") String state,@RequestParam(defaultValue="0") int page,
+        @RequestParam(required=false) String cursor) {
+        return history.list(creator.id(),from,to,scope,kind,state,page,cursor);
     }
     private final CreditsLedger credits; private final CreditsPricing pricing; private final RewriteCharges rewrites;
     private final com.qingfeng.music.credits.LyricFreeAllowance lyricFreeAllowance;

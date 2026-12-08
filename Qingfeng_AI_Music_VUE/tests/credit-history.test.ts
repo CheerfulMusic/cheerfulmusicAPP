@@ -14,8 +14,8 @@ vi.mock('../src/shared/identity/account-state',async()=>{
 vi.mock('../src/shared/identity/logto-state',()=>({logtoState:{value:{authenticated:false}}}))
 vi.mock('../src/shared/identity/login-dialog',()=>({showLoginDialog:state.login}))
 const record={id:'a'.repeat(64),kind:'LYRICS',status:'REFUNDED',amount:0,charged:5,returned:5,
- createdAt:'2026-12-08T02:00:00Z',returnedAt:'2026-12-08T02:01:00Z',workId:'11111111-1111-4111-8111-111111111111',workTitle:'海边来信',workDeleted:false}
-const result={balance:791,summary:{charged:5,returned:5,spent:0},items:[record],total:1,page:0,pageSize:20}
+ createdAt:'2026-12-08T02:00:00Z',returnedAt:'2026-12-08T02:01:00Z',workId:'11111111-1111-4111-8111-111111111111',workTitle:'海边来信',workDeleted:false,availableFrom:null,availableUntil:null}
+const result={balance:791,summary:{charged:5,returned:5,spent:0},items:[record],total:1,page:0,pageSize:20,nextCursor:null}
 let wrapper:VueWrapper|undefined
 beforeEach(()=>{vi.clearAllMocks();state.owner='owner-a';state.account.value={authenticated:true,email:'a@example.com'};state.load.mockResolvedValue(result);setLocale('zh-CN')})
 afterEach(()=>{wrapper?.unmount();wrapper=undefined;setLocale('zh-CN')})
@@ -27,13 +27,32 @@ it('shows one record with its charge and actual returned amount',async()=>{
  await view.get('summary').trigger('click');expect(view.text()).toContain(record.id)
 })
 it('paginates and resets pagination when a filter changes',async()=>{
- state.load.mockResolvedValue({...result,total:25});const view=await open()
+ state.load.mockResolvedValue({...result,total:25,nextCursor:'cursor1'});const view=await open()
  await view.get('.history-pagination button:last-child').trigger('click');await flushPromises()
  expect(state.load.mock.lastCall?.[0].page).toBe(1)
+ expect(state.load.mock.lastCall?.[0].cursor).toBe('cursor1')
+ await view.get('.history-pagination button:first-child').trigger('click');await flushPromises()
+ expect(state.load.mock.lastCall?.[0].cursor).toBeUndefined()
+ await view.get('.history-pagination button:last-child').trigger('click');await flushPromises()
  await view.findAll('select')[1]!.setValue('MUSIC');await flushPromises()
  expect(state.load.mock.lastCall?.[0]).toMatchObject({page:0,kind:'MUSIC',scope:'CONSUMPTION'})
+ expect(state.load.mock.lastCall?.[0].cursor).toBeUndefined()
  await view.findAll('.history-tabs button')[1]!.trigger('click');await flushPromises()
  expect(state.load.mock.lastCall?.[0]).toMatchObject({page:0,kind:'ALL',scope:'ALL'})
+})
+it('shows a scheduled membership allocation with its real availability window in English',async()=>{
+ setLocale('en');state.load.mockResolvedValue({...result,items:[{...record,kind:'MEMBERSHIP',status:'SCHEDULED',charged:0,returned:0,amount:100,
+  availableFrom:'2027-01-01T00:00:00Z',availableUntil:'2027-02-01T00:00:00Z'}]})
+ const view=await open();expect(view.text()).toContain('Membership credit allocation');expect(view.text()).toContain('Scheduled');expect(view.text()).toContain('Availability period')
+ expect(view.text()).not.toContain('Membership credits received')
+})
+it('shows a refund as an independent credit in all activity, and refresh starts over',async()=>{
+ state.load.mockResolvedValue({...result,total:30,nextCursor:'cursor1',summary:{charged:0,returned:5,spent:-5},items:[{...record,kind:'REFUND',charged:0,amount:5}]})
+ const view=await open();await view.findAll('.history-tabs button')[1]!.trigger('click');await flushPromises()
+ expect(view.text()).toContain('退分入账');expect(view.text()).toContain('+5');expect(view.text()).toContain('期间净扣分');expect(view.text()).not.toContain('扣除 0 积分')
+ await view.get('.history-pagination button:last-child').trigger('click');await flushPromises()
+ await view.get('.history-refresh').trigger('click');await flushPromises()
+ expect(state.load.mock.lastCall?.[0].page).toBe(0);expect(state.load.mock.lastCall?.[0].cursor).toBeUndefined()
 })
 it('drops stale account data after logout and does not request guest history',async()=>{
  let resolve!:(value:typeof result)=>void;state.load.mockReturnValue(new Promise(r=>{resolve=r}))

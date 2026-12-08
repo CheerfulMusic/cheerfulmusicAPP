@@ -33,8 +33,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ActiveProfiles("test")
-@Sql(scripts = {"/db/migration/V54__song_share_statistics.sql", "/db/migration/V56__discover_song_community.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V88__image_review_recovery.sql",
-        "/db/migration/V65__text_moderation.sql", "/db/migration/V89__text_review_recovery.sql", "/db/optional/public_song_listening.sql"},
+@Sql(scripts = {"/db/migration/V54__song_share_statistics.sql", "/db/migration/V56__discover_song_community.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql",
+        "/db/migration/V65__text_moderation.sql", "/db/migration/V91__text_review_recovery.sql", "/db/optional/public_song_listening.sql"},
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:text_moderation;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",

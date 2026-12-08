@@ -110,6 +110,7 @@ class SummitArtistsTest {
         db.execute("CREATE TABLE cover_asset(id VARCHAR(36) PRIMARY KEY)");
         migrate(source, "V40__artist_profiles_and_releases.sql", "V44__discover_song_publication.sql", "V62__summit_check_in.sql");
         new ResourceDatabasePopulator(new ClassPathResource("db/test/audio_version_annotations.sql")).execute(source);
+        com.qingfeng.music.server.TestMediaSchemaConfiguration.ensure(source);
         return db;
     }
 

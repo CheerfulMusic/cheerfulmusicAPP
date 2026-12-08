@@ -144,14 +144,23 @@ def route_matches(path, record):
 
 def purchase_controls(fetch, new_orders=False):
     if new_orders:
-        membership = fetch('/api/app/stripe/membership')
+        endpoint = '/api/app/stripe/membership'
+        membership = fetch(endpoint)
+        for key, query in (('pricing', ''), ('annualPricing', '?annual=true')):
+            pricing = membership.get(key)
+            if isinstance(pricing, dict) and pricing.get('needsCheck') is True:
+                # Match the membership page's price lookup after a restart. This endpoint creates no order.
+                membership = fetch(endpoint + '/pricing/check' + query, 'POST', {})
         need(membership.get('available') is True and membership.get('annualAvailable') is True,
              'membership_sales_closed_or_unknown')
         for key, required in (('paymentMethods', {'card', 'apple_pay', 'paypal', 'wechat_pay'}),
                               ('annualPaymentMethods', {'card', 'apple_pay', 'paypal'})):
             methods = membership.get(key)
-            need(isinstance(methods, list) and required <= {m.get('id') for m in methods if m.get('enabled') is True},
-                 'membership_channel_closed_or_unknown')
+            need(isinstance(methods, list) and all(isinstance(method, dict) for method in methods),
+                 'membership_channel_invalid:' + key)
+            enabled = {method.get('id') for method in methods if method.get('enabled') is True}
+            missing = required - enabled
+            need(not missing, 'membership_channel_closed_or_unknown:' + key + ':' + ','.join(sorted(missing)))
         # Top-ups depend on this user's paid period; membership availability describes the sales channels.
         return {'monthly': True, 'annual': True, 'orderWrites': 0}
     flags = {}

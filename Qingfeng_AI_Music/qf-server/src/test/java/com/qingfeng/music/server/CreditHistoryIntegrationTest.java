@@ -66,7 +66,7 @@ class CreditHistoryIntegrationTest {
   String owner=identity.create().creatorId(),work=work(owner);credits.credit(owner,200,"gift:"+owner);
   for(int i=0;i<23;i++)credits.debit(owner,1,"unknown:"+UUID.randomUUID());
   debit(owner,work,"SUCCEEDED",5);
-  var first=read(owner);var next=history.list(owner,from,to,"CONSUMPTION","ALL","ALL",1);
+  var first=read(owner);var next=history.list(owner,from,to,"CONSUMPTION","ALL","ALL",1,first.nextCursor());
   assertEquals(24,first.total());assertEquals(20,first.items().size());assertEquals(4,next.items().size());
   assertTrue(first.items().stream().noneMatch(e->next.items().stream().anyMatch(n->n.id().equals(e.id()))));
   assertEquals(28,first.summary().charged());

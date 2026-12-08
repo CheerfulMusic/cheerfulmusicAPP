@@ -6,3 +6,5 @@ CREATE TABLE IF NOT EXISTS media_asset_annotation (
  note_version BIGINT NOT NULL DEFAULT 0,
  deleted_at TIMESTAMP(6) NULL
 );
+
+-- V88 test-column compatibility is applied through JDBC metadata by TestMediaSchemaConfiguration.

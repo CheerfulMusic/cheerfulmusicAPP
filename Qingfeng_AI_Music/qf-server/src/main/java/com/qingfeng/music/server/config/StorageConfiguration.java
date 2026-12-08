@@ -88,7 +88,7 @@ public class StorageConfiguration {
     }
     @Bean @DependsOn("mediaFileStore")
     SongShareVideos songShareVideos(Environment env, com.qingfeng.music.media.api.MediaApi media,
-                                    com.qingfeng.music.cover.api.SharedCoverAccess covers) {
+                                    com.qingfeng.music.cover.api.SharedCoverAccess covers, org.springframework.jdbc.core.JdbcTemplate db, com.qingfeng.music.server.web.MediaCdnSigner cdn) {
         Path data = Path.of(env.getProperty("qingfeng.media.directory", "./data/audio"));
         Path videos = Path.of(env.getProperty("qingfeng.video.storage-root", data.resolveSibling("videos").toString()));
         String prefix = env.getProperty("qingfeng.oss.prefix", "qingfeng/audio/") + "share-videos/v1/";
@@ -98,9 +98,12 @@ public class StorageConfiguration {
         }
         var store = new SongShareVideoStore(videos.resolve("share-covers"), localPublicMedia ? null : client,
                 setting(env, "qingfeng.oss.bucket"), prefix);
-        return new SongShareVideos(store, media, covers, env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"),
+        var service = new SongShareVideos(store, media, covers, env.getProperty("qingfeng.video.ffmpeg", "ffmpeg"),
                 localPublicMedia ? new PublicSongRenderMedia() : null,
-                env.getProperty("qingfeng.sharing.public-base-url", "https://cheerfulmusic.com"));
+                env.getProperty("qingfeng.sharing.public-base-url", "https://cheerfulmusic.com")).withCdn(cdn);
+        if (env.getProperty("qingfeng.sharing.video.durable-enabled",Boolean.class,false))
+            service.withJobs(new com.qingfeng.music.server.sharing.SongShareVideoJobs(db));
+        return service;
     }
 
     private String required(Environment env,String name){String value=setting(env,name);if(value.isBlank())throw new IllegalArgumentException("缺少存储配置项："+name);return value;}

@@ -9,18 +9,21 @@ import { ensureCreator, currentCreatorId } from '../../../shared/http/api-client
 
 const scope=ref('CONSUMPTION'),kind=ref('ALL'),state=ref('ALL'),range=ref('30'),page=ref(0),refresh=ref(0)
 const data=ref<CreditHistory>(),loading=ref(false),error=ref(''),copied=ref('')
+const cursors=ref<string[]>([])
+function resetPages(){page.value=0;cursors.value=[]}
+function nextPage(){if(data.value?.nextCursor){cursors.value[page.value]=data.value.nextCursor;page.value++}}
 const dateValue=(date:Date)=>`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`
 const today=new Date(),start=ref(dateValue(new Date(today.getFullYear(),today.getMonth(),today.getDate()-29))),end=ref(dateValue(today))
 const signedIn=computed(()=>accountState.value.authenticated||logtoState.value.authenticated)
-const identityChanged=()=>{data.value=undefined;page.value=0;refresh.value++}
+const identityChanged=()=>{data.value=undefined;resetPages();refresh.value++}
 onMounted(()=>window.addEventListener('qingfeng:identity-changed',identityChanged))
 onBeforeUnmount(()=>window.removeEventListener('qingfeng:identity-changed',identityChanged))
 const identity=computed(()=>JSON.stringify([accountState.value.authenticated,accountState.value.email,logtoState.value.authenticated,logtoState.value.email,logtoState.value.phoneMasked]))
-const kinds:Record<string,string>={ALL:'全部类型',MUSIC:'生成音乐',LYRICS:'生成歌词',REWRITE:'歌词与灵感改写',DOWNLOAD:'下载歌曲',COVER:'制作封面',TIMING:'同步歌词',VIDEO:'制作音乐视频',AVATAR:'生成头像',ASSISTANT:'智能助手',OTHER:'历史积分消费',INCOME:'积分入账',ADJUSTMENT:'积分调整',TOPUP:'充值到账',GIFT:'赠送积分',MEMBERSHIP:'会员积分到账',REFUND:'退分入账'}
-const states:Record<string,string>={ALL:'全部状态',COMPLETED:'已完成',PROCESSING:'处理中',REFUNDED:'已退回',REFUND_PENDING:'退款处理中',RECORDED:'已记账'}
+const kinds:Record<string,string>={ALL:'全部类型',MUSIC:'生成音乐',LYRICS:'生成歌词',REWRITE:'歌词与灵感改写',DOWNLOAD:'下载歌曲',COVER:'制作封面',TIMING:'同步歌词',VIDEO:'制作音乐视频',AVATAR:'生成头像',ASSISTANT:'智能助手',OTHER:'历史积分消费',INCOME:'积分入账',ADJUSTMENT:'积分调整',TOPUP:'充值到账',GIFT:'赠送积分',MEMBERSHIP:'会员积分发放',REFUND:'退分入账'}
+const states:Record<string,string>={ALL:'全部状态',COMPLETED:'已完成',PROCESSING:'处理中',REFUNDED:'已退回',REFUND_PENDING:'退款处理中',RECORDED:'已记账',SCHEDULED:'待生效',ACTIVE:'已生效',EXPIRED:'已过期',UNAVAILABLE:'暂不可用',ACTION_REQUIRED:'需要处理'}
 const availableKinds=computed(()=>Object.entries(kinds).filter(([key])=>scope.value==='ALL'||!['INCOME','ADJUSTMENT','TOPUP','GIFT','MEMBERSHIP','REFUND'].includes(key)))
 watch(range,value=>{if(value!=='custom'){const now=new Date();start.value=dateValue(new Date(now.getFullYear(),now.getMonth(),now.getDate()-Number(value)+1));end.value=dateValue(now)}})
-watch([scope,kind,state,start,end,identity],()=>{page.value=0;copied.value=''}, {flush:'sync'})
+watch([scope,kind,state,start,end,identity,refresh],()=>{resetPages();copied.value=''}, {flush:'sync'})
 watch(scope,()=>{kind.value='ALL';state.value='ALL'})
 watch([identity,scope,kind,state,start,end,page,refresh],async(_,__,onCleanup)=>{
   let active=true;onCleanup(()=>{active=false})
@@ -33,7 +36,7 @@ watch([identity,scope,kind,state,start,end,page,refresh],async(_,__,onCleanup)=>
     await ensureCreator()
     if(!active)return
     const owner=currentCreatorId()
-    const result=await loadCreditHistory({from:from.toISOString(),to:until.toISOString(),scope:scope.value,kind:kind.value,state:state.value,page:page.value})
+    const result=await loadCreditHistory({from:from.toISOString(),to:until.toISOString(),scope:scope.value,kind:kind.value,state:state.value,page:page.value,...(page.value>0?{cursor:cursors.value[page.value-1]}:{})})
     if(active&&owner===currentCreatorId())data.value=result
   } catch {if(active)error.value='暂时无法读取积分记录，请稍后重试。'}
   finally{if(active)loading.value=false}
@@ -51,9 +54,9 @@ const signed=(amount:number)=>amount>0?'+'+amount.toLocaleString():amount.toLoca
         <div><span>{{ t('当前积分') }}</span><strong>{{ data?.balance.toLocaleString() ?? '—' }}</strong></div>
         <div><span>{{ t('累计扣除') }}</span><strong>{{ data?.summary.charged.toLocaleString() ?? '—' }}</strong></div>
         <div><span>{{ t('已退回积分') }}</span><strong>{{ data?.summary.returned.toLocaleString() ?? '—' }}</strong></div>
-        <div><span>{{ t('实际消耗') }}</span><strong>{{ data?.summary.spent.toLocaleString() ?? '—' }}</strong></div>
+        <div><span>{{ t(scope==='ALL'?'期间净扣分':'实际消耗') }}</span><strong>{{ data?.summary.spent.toLocaleString() ?? '—' }}</strong></div>
       </div>
-      <p class="history-hint">{{ t('统计按所选记录的消费时间计算，退款合并到原消费。当前可用余额还受积分有效期及使用范围影响。') }}</p>
+      <p class="history-hint">{{ t(scope==='ALL'?'全部变动按实际记账时间逐笔展示。期间净扣分为本期扣分减本期退分，可为负数；会员待生效额度不代表可用余额。':'消费记录按扣分时间筛选，已发生的退款合并到原消费。当前可用余额还受积分有效期及使用范围影响。') }}</p>
       <div class="history-toolbar">
         <div class="history-tabs" :aria-label="t('记录范围')"><button type="button" :aria-pressed="scope==='CONSUMPTION'" @click="scope='CONSUMPTION'">{{ t('消费记录') }}</button><button type="button" :aria-pressed="scope==='ALL'" @click="scope='ALL'">{{ t('全部积分变动') }}</button></div>
         <button type="button" class="history-refresh" :disabled="loading" @click="refresh++">{{ t('刷新') }} ↻</button>
@@ -72,11 +75,12 @@ const signed=(amount:number)=>amount>0?'+'+amount.toLocaleString():amount.toLoca
           <li v-for="entry in data.items" :key="entry.id"><article>
             <div class="history-record-top"><div><h2>{{ t(kinds[entry.kind] ?? '积分调整') }}</h2><time :datetime="entry.createdAt">{{ formatDate(entry.createdAt) }}</time></div><div class="history-amount" :class="{income:entry.amount>0}">{{ signed(entry.amount) }} <small>{{ t('积分') }}</small></div><span class="history-state" :class="entry.status.toLowerCase()">{{ t(states[entry.status] ?? '已记账') }}</span></div>
             <p v-if="entry.workId" class="history-work"><RouterLink :to="'/works/'+encodeURIComponent(entry.workId)">{{ entry.workTitle || t('我的原创歌曲') }} ↗</RouterLink></p><p v-else-if="entry.workDeleted" class="history-work">{{ t('已删除作品') }}</p>
-            <p v-if="entry.returned>0" class="history-refund">{{ t('扣除 {charged} 积分，已退回 {returned} 积分',{charged:entry.charged,returned:entry.returned}) }}</p>
+            <p v-if="entry.returned>0 && entry.charged>0" class="history-refund">{{ t('扣除 {charged} 积分，已退回 {returned} 积分',{charged:entry.charged,returned:entry.returned}) }}</p>
+            <p v-if="entry.availableFrom || entry.availableUntil" class="history-work">{{ t('生效区间') }}：{{ entry.availableFrom?formatDate(entry.availableFrom):'—' }} — {{ entry.availableUntil?formatDate(entry.availableUntil):'—' }}</p>
             <details><summary>{{ t('查看详情') }}</summary><dl><div><dt>{{ t('记录编号') }}</dt><dd>{{ entry.id }} <button type="button" @click="copy(entry.id)">{{ t(copied===entry.id?'已复制':'复制') }}</button></dd></div><div><dt>{{ t('记录时间') }}</dt><dd>{{ formatDate(entry.createdAt) }}</dd></div><div v-if="entry.returnedAt"><dt>{{ t('退分时间') }}</dt><dd>{{ formatDate(entry.returnedAt) }}</dd></div><div><dt>{{ t('实际积分变化') }}</dt><dd>{{ signed(entry.amount) }}</dd></div></dl></details>
           </article></li>
         </ol>
-        <nav v-if="data.total>data.pageSize" class="history-pagination" :aria-label="t('积分记录分页')"><button type="button" :disabled="page===0" @click="page--">{{ t('上一页') }}</button><span>{{ t('第 {page} 页，共 {total} 条',{page:page+1,total:data.total}) }}</span><button type="button" :disabled="(page+1)*data.pageSize>=data.total" @click="page++">{{ t('下一页') }}</button></nav>
+        <nav v-if="page>0 || data.nextCursor" class="history-pagination" :aria-label="t('积分记录分页')"><button type="button" :disabled="page===0" @click="page--">{{ t('上一页') }}</button><span>{{ t('第 {page} 页，共 {total} 条',{page:page+1,total:data.total}) }}</span><button type="button" :disabled="!data.nextCursor" @click="nextPage">{{ t('下一页') }}</button></nav>
       </template>
       <p v-if="copied==='failed'" role="status">{{ t('复制失败，请选中记录编号手动复制。') }}</p>
       <p class="history-footnote">{{ t('这里只展示实际积分账本记录；免费操作不会产生扣分记录。历史记录无法确认用途时，显示为历史积分消费。') }}</p>

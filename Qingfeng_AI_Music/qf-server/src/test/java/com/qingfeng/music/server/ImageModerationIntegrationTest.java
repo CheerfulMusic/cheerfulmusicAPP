@@ -42,7 +42,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ActiveProfiles("test")
-@Sql(scripts = {"/db/migration/V61__image_moderation.sql", "/db/migration/V88__image_review_recovery.sql"}, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
+@Sql(scripts = {"/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql"}, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:image_moderation;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "qingfeng.image-review.enabled=true",

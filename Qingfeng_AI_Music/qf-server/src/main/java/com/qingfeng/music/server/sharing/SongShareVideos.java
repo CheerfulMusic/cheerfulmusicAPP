@@ -26,7 +26,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 public final class SongShareVideos {
     public record Song(String title, String artist, String cover, String publicId, String shortCode) {}
-    public record Status(String id, String state) {}
+    public record Status(String id, String state, String phase) {
+        public Status(String id,String state) { this(id,state,""); }
+    }
     private static final Duration RETAIN_JOB = Duration.ofMinutes(5);
     private static final int RECENT_JOBS_LIMIT = 96;
     private static final String TEMPLATE = "sound-cover-v2";
@@ -35,8 +37,22 @@ public final class SongShareVideos {
     private static final class Job {
         final Instant created = Instant.now();
         volatile State state = State.PENDING;
+        volatile String phase = "prepare";
+        SongShareVideoJobs.Claim claim;
     }
 
+    public record RenderRequest(String owner, String work, String asset, Song song, String title,
+                                String artist, String shareUrl, int startMillis, boolean full, byte[] png) {}
+    private SongShareVideoJobs durable;
+    private com.qingfeng.music.server.web.MediaCdnSigner cdn;
+    public SongShareVideos withCdn(com.qingfeng.music.server.web.MediaCdnSigner signer) { this.cdn=signer; return this; }
+    public java.util.Optional<URI> cdnUrl(String owner,String work,String asset,String id) {
+        String key=key(owner,work,asset,id);
+        return cdn!=null && store.ready(key) ? cdn.shareVideo(key) : java.util.Optional.empty();
+    }
+    private final tools.jackson.databind.ObjectMapper json = new tools.jackson.databind.ObjectMapper();
+    private final java.util.concurrent.atomic.AtomicBoolean draining = new java.util.concurrent.atomic.AtomicBoolean();
+    public SongShareVideos withJobs(SongShareVideoJobs jobs) { this.durable=jobs; return this; }
     private final SongShareVideoStore store;
     private final SongShareVideoRenderer renderer;
     private final MediaApi media;
@@ -82,6 +98,13 @@ public final class SongShareVideos {
         var id = videoId(asset, song, title, artist, startMillis, full, png, shareUrl);
         var key = key(owner, work, asset.id(), id);
 
+        if (store.ready(key)) return new Status(id, "READY");
+        if (durable != null) {
+            durable.submit(key,json.writeValueAsString(new RenderRequest(owner,work,asset.id(),song,title,artist,
+                    shareUrl,startMillis,full,png)));
+            return new Status(id, publicState(durable.state(key)),durable.phase(key));
+        }
+
         var cutoff = Instant.now().minus(RETAIN_JOB);
         jobs.entrySet().removeIf(entry -> entry.getValue().state != State.PENDING
                 && (jobs.size() >= RECENT_JOBS_LIMIT || entry.getValue().created.isBefore(cutoff)));
@@ -117,38 +140,88 @@ public final class SongShareVideos {
 
     public Status status(String owner, String work, String asset, String id) {
         var key = key(owner, work, asset, id);
+        if (durable != null) {
+            if (store.ready(key)) return new Status(id,"READY");
+            return new Status(id,publicState(durable.state(key)),durable.phase(key));
+        }
         var job = jobs.get(key);
         var state = job != null ? job.state : store.ready(key) ? State.READY : State.MISSING;
         return new Status(id, state.name());
+    }
+
+    private static String publicState(String state) { return "RUNNING".equals(state) ? "PENDING" : state; }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=1000)
+    public void recover() {
+        if (durable == null || !draining.compareAndSet(false,true)) return;
+        try {
+            executor.execute(() -> {
+                try {
+                    var claim = durable.claim();
+                    if (claim == null) return;
+                    RenderRequest request;
+                    try { request=json.readValue(claim.payload(),RenderRequest.class); }
+                    catch (RuntimeException invalid) { durable.finish(claim,false,"input"); return; }
+                    var job=new Job();
+                    job.claim=claim;
+                    render(job,claim.key(),request.owner(),request.work(),request.asset(),request.song(),
+                            request.title(),request.artist(),request.shareUrl(),request.startMillis(),request.full(),request.png());
+                    durable.finish(claim,job.state==State.READY,job.phase);
+                } catch (RuntimeException failed) {
+                    LoggerFactory.getLogger(getClass()).warn("share_video_worker_failed",ShareVideoDiagnostics.safe(failed));
+                } finally { draining.set(false); }
+            });
+        } catch (RejectedExecutionException stopped) { draining.set(false); }
     }
 
     public MediaApi.Content open(String owner, String work, String asset, String id, boolean audio) throws IOException {
         return store.file(key(owner, work, asset, id), audio);
     }
 
+    private void phase(Job job,String phase) {
+        job.phase=phase;
+        if (durable!=null && job.claim!=null) durable.phase(job.claim,phase);
+    }
+
     private void render(Job job, String key, String owner, String work, String asset, Song song,
                         String title, String artist, String shareUrl, int startMillis, boolean full, byte[] png) {
         Path directory = null;
+        long started=System.nanoTime();
+        long phaseStarted=started;
         try {
             if (!store.ready(key)) {
                 directory = store.temporary();
                 // The local main-database profile does not mount the live media volume.
+                phase(job,"download");
+                phaseStarted=System.nanoTime();
                 var audio = publicMedia == null ? media.open(owner, work, asset) : publicMedia.audio(song.publicId(), directory);
+                audio=SongShareVideoRenderer.materialize(directory,audio);
+                LoggerFactory.getLogger(getClass()).info("share_video_stage key={} phase={} elapsedMs={} bytes={}",
+                        key,job.phase,(System.nanoTime()-phaseStarted)/1_000_000,audio.size());
+                phase(job,"encode");
+                phaseStarted=System.nanoTime();
                 if (png == null) {
                     renderer.render(directory, audio, artwork(work, song, directory), title, artist, shareUrl, startMillis, full);
                 } else {
                     renderer.renderCard(directory, audio, png, title, artist, startMillis);
                 }
+                LoggerFactory.getLogger(getClass()).info("share_video_stage key={} phase={} elapsedMs={}",
+                        key,job.phase,(System.nanoTime()-phaseStarted)/1_000_000);
+                phase(job,"upload");
+                phaseStarted=System.nanoTime();
                 store.save(key, directory.resolve("video.mp4"), directory.resolve("audio.m4a"));
             }
             job.state = State.READY;
+            LoggerFactory.getLogger(getClass()).info("share_video_ready key={} elapsedMs={}",key,(System.nanoTime()-started)/1_000_000);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             job.state = State.FAILED;
         } catch (IOException | RuntimeException failed) {
             job.state = State.FAILED;
             var reason = failed instanceof DomainException domain ? domain.code() : failed.getClass().getSimpleName();
-            LoggerFactory.getLogger(SongShareVideos.class).warn("song_share_video_failed ({})", reason);
+            LoggerFactory.getLogger(SongShareVideos.class).warn(
+                    "song_share_video_failed key={} phase={} elapsedMs={} reason={}", key,job.phase,
+                    (System.nanoTime()-started)/1_000_000,reason,ShareVideoDiagnostics.safe(failed));
         } finally {
             if (directory != null) clean(directory);
         }

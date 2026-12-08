@@ -88,6 +88,33 @@ public class FinalizedSongPublication {
     private record Review(String id, String state) {}
     private record Job(String id, String owner, String work) {}
 
+    public MediaApi.Asset rename(String owner, String work, String asset, String expectedTitle, String title) {
+        if (title == null || title.isBlank() || title.length() > 100 || title.codePoints().anyMatch(Character::isISOControl))
+            throw new DomainException("INVALID_SONG_FINALIZATION", "请确认歌名，最多 100 个字符。");
+        String name = title.strip();
+        tx.executeWithoutResult(status -> {
+            lock(owner);
+            var recording = media.get(owner, work, asset);
+            if (recording.discoverTitleLocked())
+                throw new DomainException("SONG_TITLE_LOCKED", "发布到广场后无法更改歌名。");
+            if (recording.finalizedTitle() == null || !recording.finalizedTitle().equals(expectedTitle))
+                throw new DomainException("SONG_FINALIZATION_CONFLICT", "歌名或版本已变化，请刷新后重试。");
+            if (name.equals(expectedTitle)) return;
+            int updated = db.update("""
+                    UPDATE media_asset SET finalized_title=?
+                    WHERE id=? AND work_id=? AND discover_title_locked=FALSE
+                      AND NOT EXISTS (SELECT 1 FROM media_asset_annotation WHERE asset_id=? AND deleted_at IS NOT NULL)
+                    """, name, asset, work, asset);
+            if (updated != 1)
+                throw new DomainException("SONG_FINALIZATION_CONFLICT", "歌名或版本已变化，请刷新后重试。");
+            db.update("""
+                    UPDATE artist_song_release SET title=?,version=version+1
+                    WHERE creator_id=? AND work_id=? AND asset_id=? AND discover_published_at IS NULL
+                    """, name, owner, work, asset);
+        });
+        return media.get(owner, work, asset);
+    }
+
     public MediaApi.Asset finalizePrivately(String owner, String work, String asset, int version, long workVersion, String title) {
         return tx.execute(status -> {
             lock(owner);

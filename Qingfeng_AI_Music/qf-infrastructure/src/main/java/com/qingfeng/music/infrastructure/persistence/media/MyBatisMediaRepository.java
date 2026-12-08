@@ -46,7 +46,7 @@ public class MyBatisMediaRepository implements MediaRepository {
  }
  public Optional<String> generatedRevision(String work,String asset){return Optional.ofNullable(mapper.revision(work,asset));}
  public void insert(Asset a,String key){var r=new MediaRow();r.id=a.id();r.workId=a.workId();r.storageKey=key;r.origin=a.origin();r.contentType=a.contentType();r.byteSize=a.byteSize();r.sha256=a.sha256();r.createdAt=a.createdAt();mapper.insert(r);mapper.ensureSelection(a.workId(),null,0);mapper.automaticSelection(a.workId(),a.id());}
- private Asset asset(MediaRow r){return new Asset(r.id,r.workId,r.origin,r.contentType,r.byteSize,r.sha256,r.createdAt,r.sectionEdit,r.generationTaskId,r.candidateKey,r.note==null?"":r.note,r.noteVersion,r.versionNumber,"GENERATED".equals(r.origin)&&r.finalizationRequired,r.finalizedTitle);}
+ private Asset asset(MediaRow r){return new Asset(r.id,r.workId,r.origin,r.contentType,r.byteSize,r.sha256,r.createdAt,r.sectionEdit,r.generationTaskId,r.candidateKey,r.note==null?"":r.note,r.noteVersion,r.versionNumber,"GENERATED".equals(r.origin)&&r.finalizationRequired,r.finalizedTitle,r.discoverTitleLocked);}
  public boolean finalizeVersion(String work,String asset,int version,long workVersion,String title){
   return mutation.execute(tx->{
    var row=mapper.lockAsset(work,asset);

@@ -36,12 +36,27 @@ public class LogtoConfiguration {
         @Value("${qingfeng.auth.logto.client-id:}")String clientId,
         @Value("${qingfeng.auth.logto.client-secret:}")String clientSecret,
         @Value("${qingfeng.auth.logto.redirect-uri:https://cheerfulmusic.com/api/public/auth/logto/callback}")String redirectUri,
-        @Value("${qingfeng.auth.logto.apple-idp-name:}")String appleIdpName,Environment env){
+        @Value("${qingfeng.auth.logto.apple-idp-name:}")String appleIdpName,Environment env,
+        ObjectProvider<LogtoAccountRouter> routers){
+        LogtoOAuthFlow.HostedCloudSignIn hosted = env.getProperty(ROUTING+"registration-rollout-enabled",Boolean.class,false)
+            ? (token,browser,source,subject,email,phone,name) ->
+                routers.getObject().signInHostedCloud(token,browser,source,subject,email,phone,name)
+            : null;
         return new LogtoOAuthFlow(identity,identities,issuer,clientId,clientSecret,redirectUri,appleIdpName,bridge,
-            env.getProperty(ROUTING+"enabled",Boolean.class,false));
+            env.getProperty(ROUTING+"enabled",Boolean.class,false),hosted);
     }
 
     private static final String ROUTING="qingfeng.auth.logto.routing.";
+
+    @Bean @ConditionalOnProperty(prefix="qingfeng.auth.logto.routing",name="registration-rollout-enabled",havingValue="true")
+    NewRegistrationRollout newRegistrationRollout(Environment env,StringRedisTemplate redis) {
+        if(!env.getProperty(ROUTING+"enabled",Boolean.class,false)
+            || env.getProperty(ROUTING+"canary-mode",Boolean.class,false)
+            || !env.getProperty("qingfeng.auth.shared-state-enabled",Boolean.class,false))
+            throw new IllegalStateException("Registration rollout requires routed login and shared login state");
+        return NewRegistrationRollout.connect(redis,env.getRequiredProperty(ROUTING+"registration-rollout-redis-username"),
+            env.getRequiredProperty(ROUTING+"registration-rollout-redis-password"));
+    }
 
     @Bean @ConditionalOnProperty(prefix="qingfeng.auth.logto.routing",name="canary-mode",havingValue="true")
     LogtoCanary logtoCanary(Environment env,ObjectProvider<StringRedisTemplate> redis) {
@@ -67,25 +82,29 @@ public class LogtoConfiguration {
         + "(${qingfeng.auth.logto.routing.canary-mode:false} && ${qingfeng.auth.logto.routing.canary-active:false})")
     LogtoAccountRouter logtoAccountRouter(Environment env,JdbcTemplate db,TransactionTemplate tx,
             LogtoIdentityService identities,LogtoSubjectBridge bridge,JwtDecoderFactory<ClientRegistration> decoders,
-            ObjectProvider<StringRedisTemplate> redis,ObjectProvider<LogtoCanary> canary) {
+            ObjectProvider<StringRedisTemplate> redis,ObjectProvider<LogtoCanary> canary,
+            ObjectProvider<NewRegistrationRollout> enrollment) {
         String cloud=env.getRequiredProperty("qingfeng.auth.logto.issuer");
         String local=env.getRequiredProperty(ROUTING+"local-issuer");
         if(cloud.equals(local))throw new IllegalStateException("Logto routing requires distinct issuers");
         String redirect=env.getProperty("qingfeng.auth.logto.redirect-uri","https://cheerfulmusic.com/api/public/auth/logto/callback");
         var localClient=LogtoNativeClient.forLocal(local,env.getRequiredProperty(ROUTING+"local-client-id"),
             env.getRequiredProperty(ROUTING+"local-client-secret"),redirect,bridge,decoders);
+        var rollout=enrollment.getIfAvailable();
         return new LogtoAccountRouter(cloud,local,directory(env,"cloud",cloud,true,cloudPolicy(env,redis)),
             directory(env,"local",local,false,null),
             db,tx,identities,bridge,localClient,
             env.getRequiredProperty(ROUTING+"contact-hmac-key"),
             env.getProperty(ROUTING+"historical-phone-coverage-confirmed",Boolean.class,false),
             env.getProperty(ROUTING+"registration-enabled",Boolean.class,false),
-            env.getProperty(ROUTING+"canary-recovery-pin",""),canary.getIfAvailable());
+            env.getProperty(ROUTING+"canary-recovery-pin",""),canary.getIfAvailable(),
+            rollout==null?hash->"":rollout::allowedRevision);
     }
 
     private static LogtoDirectory.CloudPolicy cloudPolicy(Environment env,ObjectProvider<StringRedisTemplate> redis) {
         boolean canary=env.getProperty(ROUTING+"canary-mode",Boolean.class,false);
-        if(!canary&&!env.getProperty(ROUTING+"cloud-management-shared",Boolean.class,false))return null;
+        if(!canary&&!env.getProperty(ROUTING+"registration-rollout-enabled",Boolean.class,false)
+            &&!env.getProperty(ROUTING+"cloud-management-shared",Boolean.class,false))return null;
         var template=redis.getObject();
         return new LogtoDirectory.CloudPolicy(template,new SharedLoginState(template,
             env.getRequiredProperty(ROUTING+"cloud-management-state-key")),

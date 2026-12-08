@@ -822,6 +822,7 @@ async function backToStory(){
           to: songVersionTitle(finalization.title, finalization.version),
         }) }}</p>
         <p>{{ t(finalizationContext.publication.summitWork ? '发布后，访客可在峰会现场作品区、广场和歌手主页试听。' : '发布后，访客可在广场和歌手主页试听。') }}</p>
+        <p>{{ t('发布到广场后无法更改歌名。') }}</p>
         <p v-if="finalizationContext.publication.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
         <p v-if="['PENDING','PROCESSING'].includes(finalizationContext.coverReview || '')">{{ t('封面正在审核，通过后会自动发布到广场。') }}</p>
         <p v-else-if="finalizationContext.coverReview==='REJECTED'">{{ t('封面未通过审核。你可以先定稿，更换封面后再发布。') }}</p>
@@ -846,6 +847,7 @@ async function backToStory(){
       }) }}
     </p>
     <p>{{ t(publicationState?.summitWork ? '发布后，访客可在峰会现场作品区、广场和歌手主页试听。' : '发布后，访客可在广场和歌手主页试听。') }}</p>
+    <p>{{ t('发布到广场后无法更改歌名。') }}</p>
     <p v-if="publicationState?.reopensSongs">{{ t('公开主页后，此前展示在主页上的歌曲也会恢复可见。') }}</p>
     <form @submit.prevent="confirmPublication">
       <label v-if="!publicationState?.profileReady" class="publication-name">{{ t('艺名') }} <input v-model="stageName" required maxlength="30"></label>
