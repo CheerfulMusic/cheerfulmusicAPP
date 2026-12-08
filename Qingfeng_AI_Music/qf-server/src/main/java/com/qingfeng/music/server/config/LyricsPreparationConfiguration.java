@@ -50,6 +50,7 @@ public class LyricsPreparationConfiguration {
         var tx=new TransactionTemplate(manager);tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         return new LyricsPreparation(db,tx,timelines,original,transcription,
+                // Count/audio budgets apply to fallback submissions, not native timestamp reads.
                 env.getProperty("qingfeng.lyrics.preparation.daily-limit",Integer.class,40),
                 env.getProperty("qingfeng.lyrics.preparation.transcription-fallback-enabled",Boolean.class,true))
                 .withDailySeconds(env.getProperty("qingfeng.lyrics.preparation.daily-audio-seconds",Double.class,7200D))

@@ -25,8 +25,17 @@ function mount() { app = createApp({ render: () => h(GlobalPlayer) }); app.mount
 beforeEach(() => {
   vi.useFakeTimers(); vi.clearAllMocks(); sessionStorage.clear()
   player = reactive({ current: track(), playing: true, starting: false, buffering: false, error: '', time: 0, duration: 30,
+    seekVersion: 0,
     volume: 0.6, muted: false, hasQueue: true, repeatMode: 'default', setRepeatMode: vi.fn(), toggle: vi.fn(), next: vi.fn(), seek: vi.fn(), close: vi.fn(), setVolume: vi.fn(), toggleMute: vi.fn() })
   api.get.mockResolvedValue(snapshot()); api.public.mockResolvedValue(snapshot()); api.sync.mockResolvedValue(snapshot())
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: vi.fn(() => Object.assign(new EventTarget(), { matches: false })) })
+  Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this: HTMLElement) {
+    const top = this.dataset.line ? 100 + Number(this.dataset.line) * 80 : 100
+    return { top, left: 0, right: 300, bottom: top + 40, width: 300, height: 40, x: 0, y: top, toJSON() {} }
+  })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get() { return 200 } })
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get() { return 40 } })
 })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; updateMusicMembership(false); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -84,6 +93,55 @@ it('follows exact singing boundaries, pause and seek without showing provenance'
   player.time = 12; await flush(); expect(document.body.textContent).toContain('第一句唱词')
   player.time = 25; await flush(); expect(document.body.textContent).toContain('尾奏…')
   expect(document.body.textContent).not.toMatch(/AI生成作品|示例歌曲试听/)
+})
+it.each([false, true])('the full player lyrics follow, seek and resume after manual scroll (mobile=%s)', async mobile => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: mobile }))
+  player.seek = vi.fn((time: number) => { player.time = time; player.seekVersion++ })
+  mount(); await flush()
+  if (mobile) {
+    const sheet = document.querySelector<HTMLDialogElement>('dialog')!
+    sheet.showModal ||= () => { sheet.open = true }
+    sheet.close ||= () => { sheet.open = false }
+    document.querySelector<HTMLButtonElement>('.q-mobile-entry')!.click()
+    sheet.querySelector<HTMLButtonElement>('button[title="歌词全文"]')!.click()
+  } else document.querySelector<HTMLButtonElement>('.q-player-lyric-summary button')!.click()
+  await flush()
+  const body = document.querySelector<HTMLElement>('.q-player-lyrics-body')!
+  const scroll = vi.mocked(body.scrollTo)
+  player.time = 12; await flush()
+  expect(body.querySelector('.active')?.textContent).toContain('第一句唱词')
+  player.time = 20; await flush()
+  expect(body.querySelector('.active')?.textContent).toContain('第二句唱词')
+  expect(scroll).toHaveBeenCalled()
+  player.playing = false; await flush()
+  expect(body.querySelector('.active')?.textContent).toContain('第二句唱词')
+  body.dispatchEvent(new Event('wheel')); scroll.mockClear()
+  player.time = 12; await flush()
+  expect(scroll).not.toHaveBeenCalled()
+  expect(document.body.textContent).toContain('回到正在唱的歌词')
+  player.seekVersion++; await flush()
+  expect(scroll).toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain('回到正在唱的歌词')
+  body.querySelector<HTMLButtonElement>('[data-line="1"] button')!.click(); await flush()
+  expect(player.seek).toHaveBeenLastCalledWith(18)
+  player.time = 16; await flush(); expect(body.querySelector('.active')).toBeNull()
+  player.time = 25; await flush(); expect(body.querySelector('.active')).toBeNull()
+  expect(api.sync).not.toHaveBeenCalled()
+})
+it('explains a long queue with words, refreshes on visibility return and never resubmits', async () => {
+  api.get.mockResolvedValue(snapshot('PREPARING'))
+  player.current = { ...track(), lyrics: '第一句原词\n第二句原词' }
+  mount(); await flush()
+  expect(document.querySelector('.q-player-lyric-summary')?.textContent).toContain('歌词准备中')
+  await vi.advanceTimersByTimeAsync(184000); await flush()
+  expect(document.body.textContent).toContain('歌词仍在准备，可刷新查看进度。')
+  expect([...document.querySelectorAll('button')].some(button => button.textContent === '刷新歌词')).toBe(true)
+  api.get.mockResolvedValue(snapshot())
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+  document.dispatchEvent(new Event('visibilitychange')); await flush()
+  player.time = 20; await flush()
+  expect(document.querySelector('.q-player-lyric-summary')?.textContent).toContain('第二句唱词')
+  expect(api.sync).not.toHaveBeenCalled()
 })
 it('a late response for a previous version never replaces the new lyric', async () => {
   let finish!: (value: PlaybackLyrics) => void
@@ -225,6 +283,8 @@ it('lets keyboard users read the sheet and return to its trigger with Escape', a
   trigger.click(); await flush()
   const body = document.querySelector('.q-player-lyrics-body')!
   expect(document.activeElement).toBe(body)
+  // A user key arrives after mount; Vue ignores bubbled events stamped at listener attachment time.
+  await vi.advanceTimersByTimeAsync(1)
   body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await flush()
   expect(document.querySelector('.q-player-lyrics-body')).toBeNull()
   expect(document.activeElement).toBe(trigger)
@@ -266,7 +326,7 @@ it('loads the version-bound synchronized lyrics for discover rock tracks', () =>
 it('preparing public songs update automatically when the background timeline is ready', async () => {
   player.current={...track(),audio:'/api/public/artists/a/songs/b/2/audio'}
   api.public.mockResolvedValueOnce(snapshot('PREPARING')).mockResolvedValue(snapshot())
-  mount(); await flush(); expect(document.body.textContent).toContain('已归档歌词')
+  mount(); await flush(); expect(document.body.textContent).toContain('歌词准备中')
   await vi.advanceTimersByTimeAsync(3000); await flush();player.time=20;await flush()
   expect(document.body.textContent).toContain('第二句唱词');expect(api.sync).not.toHaveBeenCalled()
 })
@@ -274,7 +334,7 @@ it('displays archived words and opens the full text when timing is unavailable',
   api.public.mockResolvedValue({ ...snapshot('UNKNOWN'), text: '[Verse]\n第一行原词\n第二行原词' })
   player.current = { ...track(), audio: '/api/public/discover/songs/release/2/audio' }
   mount(); await flush()
-  expect(document.querySelector('.q-player-lyric')?.textContent).toContain('第一行原词')
+  expect(document.querySelector('.q-player-lyric')?.textContent).toContain('歌词准备结果待确认')
   document.querySelector<HTMLButtonElement>('.q-player-lyric button')!.click(); await flush()
   expect(document.querySelector('.q-player-lyrics-body')?.textContent).toContain('第二行原词')
   expect(api.sync).not.toHaveBeenCalled()

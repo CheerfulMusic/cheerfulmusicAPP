@@ -59,9 +59,9 @@ const items = computed(() => draft.value.items.map(item => ({
 const checkedPlacement = computed(() => !!props.client.publicationCheck
   && ['discover.carousel', 'summit.new-york', 'discover.featured', 'discover.vocal', 'discover.genre.jazz-soul',
     'home.trending.mandopop', 'home.trending.electronic', 'home.trending.global-pop', 'home.trending.hip-hop-rnb'].includes(key.value))
-const audiences = computed<EditorialAudience[]>(() => key.value === 'discover.carousel' ? ['invited', 'guest'] : ['guest'])
+const audiences = computed<EditorialAudience[]>(() => ['guest'])
 const audienceLabel = (audience: EditorialAudience) => key.value === 'summit.new-york' ? '公开峰会页'
-  : audience === 'guest' ? '无邀请码' : '有邀请码'
+  : '公开前台'
 const baseline = computed(() => history.value.find(item => item.version === 0))
 const currentRelease = computed(() => history.value.find(item => item.version === current.value?.publishedVersion))
 const pendingPresentation = computed(() => currentRelease.value && layoutDiff(currentRelease.value.layout, draft.value).displayChanged.length)
@@ -86,7 +86,7 @@ function publishedRef(reference: Ref) {
 }
 
 async function playTrack(reference: Ref, track?: Track) {
-  if (!track) return
+  if (!track?.audio || reference.source === 'EVENT') return
   const selectedTrack = { ...track, title: trackName(reference, track) }
   audio.value = selectedTrack
   audioError.value = ''
@@ -198,6 +198,17 @@ function add(track: Track) {
   const group = grouped.value ? 'square' : undefined
   const firstWide = draft.value.items.findIndex(item => item.group === 'wide')
   draft.value.items.splice(group === 'square' && firstWide >= 0 ? firstWide : draft.value.items.length, 0, { ...track.ref, group })
+}
+async function addEventBanner() {
+  busy.value = true; error.value = ''
+  try {
+    const tracks = await props.client.search('new-york-summit', key.value)
+    const event = tracks.find(track => track.ref.source === 'EVENT' && track.ref.id === 'new-york-summit')
+    if (!event) throw new Error('当前后端尚未提供峰会横幅，请更新后端后重试。')
+    remember([event]); add(event)
+    notice.value = '峰会横幅已加入当前草稿，保存并正式发布后生效。'
+  } catch (cause) { fail(cause) }
+  finally { busy.value = false }
 }
 function openPicker() {
   pickMode.value = 'library'
@@ -405,12 +416,13 @@ async function release(target?: number, confirmEmpty?: boolean) {
     </section>
     <div v-if="area !== 'history'" class="editor-grid">
       <section class="panel song-panel">
-        <div class="panel-head"><h2>{{ area === 'carousel' ? '轮播曲目' : '推荐曲目' }}</h2>
+        <div class="panel-head"><h2>{{ area === 'carousel' ? '轮播内容' : '推荐曲目' }}</h2>
+          <button v-if="area === 'carousel'" class="button" :disabled="busy || opening || !employee.canEdit || slotFull || selected.has('EVENT:new-york-summit')" @click="addEventBanner">＋ 添加峰会横幅</button>
           <button class="button" :disabled="busy || !employee.canEdit || slotFull" @click="openPicker">＋ 添加歌曲</button>
         </div>
         <div class="panel-meta">
           <label><input v-model="draft.enabled" type="checkbox" :disabled="busy || !employee.canEdit"> 启用栏目</label>
-          <span v-if="area === 'carousel' && draft.publicItems" class="quiet">已保留公开轮播 {{ draft.publicItems.length }} 张</span>
+          <span v-if="area === 'carousel'" class="quiet">正式发布后，所有访客使用同一份轮播内容。</span>
           <span>{{ area === 'trending' ? '前台按热度排序' : '拖动或使用箭头调整顺序' }}</span>
         </div>
         <div class="table-wrap"><table><thead><tr><th>排序</th><th>歌曲</th><th>来源</th><th>操作</th></tr></thead>
@@ -428,7 +440,7 @@ async function release(target?: number, confirmEmpty?: boolean) {
                 <option value="square" :disabled="!canMoveToGroup(reference, 'square')">方卡</option>
                 <option value="wide" :disabled="!canMoveToGroup(reference, 'wide')">横卡</option>
               </select></td>
-            <td><button class="icon-button play" :disabled="!track" aria-label="试听" @click="playTrack(reference, track)">▶</button>
+            <td><button class="icon-button play" :disabled="!track?.audio || reference.source === 'EVENT'" aria-label="试听" @click="playTrack(reference, track)">▶</button>
               <button v-if="track && employee.canEdit" class="plain link" :disabled="busy || opening"
                 :aria-label="'编辑歌曲 ' + trackName(reference, track)" @click="trackEditor = { reference, track }">编辑</button>
               <button v-if="area === 'carousel'" class="plain link" :disabled="busy || !employee.canEdit"
@@ -451,7 +463,7 @@ async function release(target?: number, confirmEmpty?: boolean) {
           <p v-if="!draft.enabled || !items.some(item => item.track)" class="quiet">{{ draft.enabled ? '暂无可展示曲目' : '栏目已停用' }}</p>
           <div v-else class="preview-tracks">
             <button v-for="{ track, reference } in items.filter(item => item.track)" :key="placementRefKey(reference)" @click="playTrack(reference, track)">
-              <img :src="previewCover(reference, track)" alt="" width="200" height="200"><strong>{{ trackName(reference, track) }}</strong><span>▶</span>
+              <img :src="previewCover(reference, track)" alt="" width="200" height="200"><strong>{{ trackName(reference, track) }}</strong><span>{{ reference.source === 'EVENT' ? '活动横幅' : '▶' }}</span>
             </button>
           </div>
         </div>
@@ -486,7 +498,7 @@ async function release(target?: number, confirmEmpty?: boolean) {
       <div class="song"><img :src="track.cover" alt="" width="46" height="46"><div><strong>{{ track.title }}</strong><small>{{ track.artist }}</small></div></div>
       <audio v-if="audio && refKey(audio.ref) === refKey(track.ref)" :src="track.audio" controls preload="none"
         @playing="audioError = ''" @error="audioError = '音频暂时无法播放，请重试。'" />
-      <button v-else class="icon-button play" aria-label="试听" @click="playTrack(track.ref, track)">▶</button>
+      <button v-else class="icon-button play" aria-label="试听" :disabled="track.ref.source === 'EVENT' || !track.audio" @click="playTrack(track.ref, track)">▶</button>
       <button class="button" :disabled="slotFull || selected.has(track.ref.source + ':' + track.ref.id)" @click="add(track)">{{ selected.has(track.ref.source + ':' + track.ref.id) ? '已添加' : '加入' }}</button>
     </div></div>
     <footer><button class="button primary" @click="picker?.close()">完成</button></footer>

@@ -116,6 +116,7 @@ class OpenAiLyricsWriterTest {
             var draft=fixture.writer().writePhoto(WORK,"zh-CN",List.of(jpeg,second),direction);
             var request=fixture.received.get();
             var parts=request.path("input").path(0).path("content");
+            assertTrue(request.path("instructions").asText().contains(com.qingfeng.music.lyrics.application.PhotoLyricsWriter.TITLE_INSTRUCTION));
             assertEquals("input_text",parts.path(0).path("type").asText());
             var material=JSON.readTree(parts.path(0).path("text").asText());
             assertEquals(WORK.story(),material.path("story").asText());

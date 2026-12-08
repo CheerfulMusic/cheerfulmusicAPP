@@ -30,7 +30,8 @@ final class LyricsWritingPrompt {
         if (customName != null) return customName;
         return switch (language) {
             case "en" -> "英语";
-            case "mixed" -> "中英混合，遵守用户指定的段落语言，不逐句附加翻译";
+            case "mixed" -> "中英混合，遵守用户指定的段落语言，不逐句附加翻译\n"
+                + com.qingfeng.music.lyrics.application.MixedLyrics.INSTRUCTION;
             case "ja" -> "日语";
             case "ko" -> "韩语";
             case "es" -> "西班牙语";

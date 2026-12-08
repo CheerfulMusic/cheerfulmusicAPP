@@ -24,6 +24,18 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 ## 窗口交接
 
+### V87 升至 V91
+
+V88 为已发布歌名锁定，V89 为分享视频持久任务，V90、V91 分别为图片及文字审核恢复。本批四项 SQL 的名称与规范化摘要均由发布器固定，缺项、撞号、改写及未登记的新迁移仍会拒绝。原有 V1～V87 不变。
+
+首次升级使用 `writerGuardMode=transition-v87-v91`、`observedSchemaVersion=87`，执行完整发布流程；带 DDL 的首次升级不能选择 fast、standard 或连续登录模式。`scripts/singer-writer-gate/build.py` 使用已登记的 V86 源码构建，先复现 V86 四个类，再复现现役 V87 四个类，最后只替换主类中的完整迁移史校验。保留身份、UUID、TLS、GTID 与 31 项积分校验。Windows 归档源码也必须逐类复现相同摘要，不接受任意替代源码。
+
+窗口保留 `writer-guard/baseline/` 的 V87 六件登记、两节点正式角色回执、隔离恢复验证，以及上层 V91 主类、清单、`build.json`、`v91-transition.patch`。计划固定 `installedWriterGuardBuildSha256`、`writerGuardBuildSha256`、`writerGuardTransitionChecksSha256`。`transition-checks.json` 必须绑定本候选和守卫摘要，记录真实隔离库在 V87、V91 上的正式角色校验、缺迁移及错校验值拒绝、31 项积分通过；单独验证驱动不能放行。
+
+先在旧 V87 库验新双版本守卫，暂停新增写入并排空事务，再由 A 持有同一会话的 `qf_singer_schema_migration` 锁依次迁移 V88～V91。B 只确认复制追平 A 的 GTID，不运行 DDL。两端在 V91 重跑各角色守卫后才能切换应用。回退演练保留完整历史、订单、积分及媒体记录，并增加图片审核、文字审核和分享视频队列的行数与摘要；允许新队列表为空，不能缺表或缺回执。
+
+已完成上述升级后的后续同库发布可用 `registered-v91`。旧 V87 制品回退仍使用本窗口已验证的 V87/V91 守卫；不会自动降级数据库。上述说明及本地验证均不代表已执行生产迁移或获得上线授权。
+
 交接文件包含 sourceCommit、jarSha256、contractSha256、topology（us-api-a-b-worker-b）、approvedActions 数组、blockers 数组、profile、timeoutSeconds、workbench 及其 workbenchSha256、albController 及其 albSha256。albController 使用当前 ALB 运维工具 alb-weight.py 的 status、dry-drain、drain、dry-warm、warm、dry-swap、swap、dry-restore、restore 接口。配置中的程序及其依赖放在经校验、仅发布管理员可写的目录。inspect 打印当前版本的有序阶段列表。
 
 每个需要在节点上执行的窗口专用脚本放在 `<窗口目录>/<动作>/<阶段>-A.sh` 或 `-B.sh`，其 SHA-256 放在 plan.json 的 packets 对象中（键取相对路径）。目标节点由入口固定。先在隔离副本审查和演练完整脚本及回执，再登记哈希。每步由本阶段的实际检查产生 PASS 回执，最后一行是含 node、phase、sourceCommit、jarSha256、owner 、status 及非空 observations 对象的 JSON。observations 只保留本步实测的无敏感信息数据。程序提供 QF_RELEASE_NODE、QF_RELEASE_COMMIT、QF_JAR_SHA256、QF_LOCK_OWNER。工作台配置通过现有凭据提供方取值，窗口材料和日志不保存凭据。禁止把手填通过回执当作窗口脚本。

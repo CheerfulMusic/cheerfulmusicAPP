@@ -116,7 +116,8 @@ class OperationsWorkflowHttpTest {
     }
 
     @Test
-    @Sql(scripts="classpath:db/operations/V12__song_management.sql")
+    @Sql(scripts={"classpath:db/operations/V12__song_management.sql", "classpath:db/migration/V60__song_finalization.sql"},
+            statements="ALTER TABLE media_asset ALTER COLUMN finalization_required SET DEFAULT FALSE")
     void songManagementDetailWorksThroughAuthenticatedHttpWithTheMigratedSchema() throws Exception {
         var staff=loginStaff();
         String staffId=ok(get(staff,"/api/admin/session")).path("employee").path("id").asText();
@@ -128,6 +129,7 @@ class OperationsWorkflowHttpTest {
             String owner=ok(send(creator,"POST","/api/public/session",Map.of(),"X-XSRF-TOKEN",csrf)).path("creatorId").asText();
             var work=works.create(owner,new WorkApi.Draft("","","","","","详情流程回归"));
             String detail="/api/admin/songs/WORK/"+work.id();
+            assertTrue(ok(get(staff,"/api/admin/songs?source=WORK&user="+owner)).path("items").isEmpty());
             assertEquals(401,get(browser(),detail).statusCode());
             var empty=ok(get(staff,detail));
             assertEquals(work.id(),empty.path("song").path("id").asText());assertTrue(empty.path("recordings").isEmpty());
@@ -136,6 +138,9 @@ class OperationsWorkflowHttpTest {
             var first=media.importAudio(owner,work.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
             var second=media.importAudio(owner,work.id(),new ByteArrayInputStream(new GiftWorkflowIntegrationTest().wav()));
             jdbc.update("UPDATE media_asset SET duration_s=2.0 WHERE id=?",second.id());
+            jdbc.update("UPDATE media_asset SET finalized_title=? WHERE id=?","第一版确认歌名",first.id());
+            jdbc.update("UPDATE media_asset SET finalized_title=? WHERE id=?","第二版确认歌名",second.id());
+            assertEquals(1,jdbc.update("UPDATE work_audio_selection SET asset_id=? WHERE work_id=?",first.id(),work.id()));
             String release=UUID.randomUUID().toString();
             jdbc.update("INSERT INTO artist_profile(creator_id,public_id,stage_name,tagline,published) VALUES (?,?,?,'',TRUE)",owner,UUID.randomUUID().toString(),"详情艺人");
             jdbc.update("INSERT INTO artist_song_release(id,creator_id,work_id,asset_id,title,version,show_on_profile,published_at,discover_published_at) VALUES (?,?,?,?,?,1,TRUE,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",release,owner,work.id(),first.id(),"详情流程回归");
@@ -145,6 +150,14 @@ class OperationsWorkflowHttpTest {
             jdbc.update("INSERT INTO ops_placement_release(placement_key,version,published_by,published_at,payload,request_id,expected_revision,expected_version) VALUES (?,1,?,CURRENT_TIMESTAMP,?,?,0,0)",placement,staffId,json.writeValueAsString(layout),UUID.randomUUID().toString());
             var result=ok(get(staff,detail));
             assertEquals(2,result.path("recordings").size());assertEquals("PUBLIC",result.path("song").path("status").asText());
+            assertEquals("第一版确认歌名",result.path("song").path("title").asText());
+            assertEquals(first.id(),result.path("song").path("selectedRecordingId").asText());
+            assertEquals("第一版确认歌名",result.path("recordings").get(0).path("title").asText());
+            var byUser=ok(get(staff,"/api/admin/songs?source=WORK&user="+URLEncoder.encode("详情艺人",StandardCharsets.UTF_8)
+                    +"&q="+URLEncoder.encode("第二版确认歌名",StandardCharsets.UTF_8))).path("items");
+            assertEquals(1,byUser.size());assertEquals(work.id(),byUser.get(0).path("id").asText());
+            assertEquals("第一版确认歌名",byUser.get(0).path("title").asText());
+            assertTrue(ok(get(staff,"/api/admin/songs?source=WORK&user=missing-user")).path("items").isEmpty());
             for(var recording:result.path("recordings")) {
                 if(recording.path("id").asText().equals(first.id()))assertTrue(recording.path("duration").isNull());
                 else assertEquals(2.0,recording.path("duration").asDouble());
@@ -687,7 +700,7 @@ class OperationsWorkflowHttpTest {
         assertEquals(401, get(staff, "/api/admin/session").statusCode());
     }
 
-    @Test void carouselKeepsInvitedArtworkPrivateAndSupportsStaffReviewAfterPublicOpening() throws Exception {
+    @Test void carouselPublishesSongsAndManagedEventsForEveryVisitorWithoutPublishingDrafts() throws Exception {
         String key = "/api/admin/placements/discover.carousel";
         var visitor = browser();
         var staff = loginStaff();
@@ -714,23 +727,31 @@ class OperationsWorkflowHttpTest {
         assertEquals(200, get(staff, upload + "/" + desktop).statusCode());
         assertEquals(401, get(visitor, upload + "/" + desktop).statusCode());
         assertEquals(404, get(visitor, publicImage + desktop).statusCode());
-        var settings = Map.of("desktopImage", desktop, "mobileImage", mobile, "jump", "URL", "url", "/discover");
-        var replacement = Map.of("source", "SAMPLE", "id", "tomorrow-rock", "version", 0, "banner", settings);
+        var settings = Map.of("desktopImage", desktop, "mobileImage", mobile, "jump", "URL", "url", "/newyork");
+        var events = ok(get(staff, "/api/admin/catalog/tracks?q=new-york-summit&placement=discover.carousel"));
+        assertEquals("EVENT", events.get(0).path("ref").path("source").asText());
+        assertTrue(events.get(0).path("audio").asText().isEmpty());
+        assertEquals("/newyork", events.get(0).path("ref").path("banner").path("url").asText());
+        var replacement = Map.of("source", "EVENT", "id", "new-york-summit", "version", 0, "banner", settings);
         var edit = Map.of("expectedDraftRevision", 1, "expectedPublishedVersion", 0,
                 "layout", Map.of("enabled", true, "items", List.of(first, replacement, last)));
         ok(send(staff, "PUT", key + "/draft", edit, "X-CSRF-TOKEN", csrf));
         ok(send(staff, "POST", key + "/publish", publish(2, 0, null), "X-CSRF-TOKEN", csrf));
-        assertTrue(ok(get(visitor, PUBLIC)).path("discover.carousel").isMissingNode());
+        var published = ok(get(visitor, PUBLIC)).path("discover.carousel");
+        assertEquals(3, published.path("tracks").size());
+        assertEquals("new-york-summit", published.path("tracks").get(1).path("ref").path("id").asText());
+        assertEquals(published.path("tracks"), ok(get(visitor, PUBLIC + "&publicAudience=true")).path("discover.carousel").path("tracks"));
+
         var managed = ok(get(staff, key + "/publication-check?expectedDraftRevision=3&expectedPublishedVersion=1&targetVersion=1"))
                 .path("invited").path("entries");
         assertEquals(3, managed.size());
         assertEquals("walked-far", managed.get(0).path("ref").path("artwork").asText());
-        assertEquals("tomorrow-rock", managed.get(1).path("ref").path("id").asText());
-        assertEquals("/discover", managed.get(1).path("ref").path("banner").path("url").asText());
+        assertEquals("new-york-summit", managed.get(1).path("ref").path("id").asText());
+        assertEquals("/newyork", managed.get(1).path("ref").path("banner").path("url").asText());
         assertEquals(mobile, managed.get(1).path("ref").path("banner").path("mobileImage").asText());
         assertEquals("image/jpeg", get(staff, upload + "/" + desktop).headers().firstValue("Content-Type").orElseThrow());
-        assertEquals(404, get(visitor, publicImage + desktop).statusCode());
-        assertEquals(404, get(visitor, publicImage + mobile).statusCode());
+        assertEquals(200, get(visitor, publicImage + desktop).statusCode());
+        assertEquals(200, get(visitor, publicImage + mobile).statusCode());
         assertEquals("prayer", managed.get(2).path("ref").path("artwork").asText());
 
         ok(send(staff, "POST", key + "/restore", publish(3, 1, 0L), "X-CSRF-TOKEN", csrf));

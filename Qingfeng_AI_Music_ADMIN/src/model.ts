@@ -3,7 +3,7 @@ export type CarouselBanner = {
   desktopImage?: string | null; mobileImage?: string | null; jump?: 'SONG' | 'URL' | null
   url?: string | null; startsAt?: string | null; endsAt?: string | null
 }
-export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null; displayTitle?: string | null; coverImage?: string | null }
+export type Ref = { source: 'SAMPLE' | 'PUBLIC_RELEASE' | 'UPLOADED' | 'EVENT'; id: string; version: number; group?: 'square' | 'wide' | null; artwork?: string | null; banner?: CarouselBanner | null; displayTitle?: string | null; coverImage?: string | null }
 export type Track = { ref: Ref; title: string; artist: string; audio: string; cover: string; lyrics?: string | null; coverVersion?: string | null }
 export type LibraryPage = { tracks: Track[]; hasMore: boolean; editable: boolean }
 export type LibrarySong = {
@@ -17,7 +17,7 @@ export type AssetStatus = {
 export type SongStorage = { audio: AssetStatus; cover: AssetStatus | null; checkedAt: string }
 export type SongUpload = { uploadId: string; file: File; title: string; artist: string; lyrics: string }
 export type SongUploadProgress = number | 'sending' | 'processing' | 'confirming'
-export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样曲', PUBLIC_RELEASE: '公开作品', UPLOADED: '运营上传' }
+export const trackSources: Record<Ref['source'], string> = { SAMPLE: '站内样曲', PUBLIC_RELEASE: '公开作品', UPLOADED: '运营上传', EVENT: '活动横幅' }
 export type Layout = { enabled: boolean; items: Ref[]; publicItems?: Ref[] | null }
 export type Placement = { key: string; revision: number; publishedVersion: number; draft: Layout }
 export type Release = { key: string; version: number; actor: string; publishedAt: string; restoredFrom: number | null; layout: Layout }
@@ -188,12 +188,12 @@ export type Distribution = {
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
 export type PendingTextReview = {
   id: string; owner: string; target: string; version: number; text: string; createdAt: string; labels?: string
-  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION'
+  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION' | 'ALBUM_TITLE' | 'ALBUM_DESCRIPTION' | 'SONG_STORY'
 }
 export type PendingImageReview = {
   id: string; owner: string; target: string; createdAt: string; labels?: string
   status?: 'PENDING' | 'PROCESSING'
-  kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER'
+  kind: 'PROFILE_AVATAR' | 'PROFILE_COVER' | 'SONG_COVER' | 'DISTRIBUTION_COVER' | 'ALBUM_COVER'
 }
 export type ChannelSnapshot = {
   status: 'available' | 'not_configured' | 'unavailable'
@@ -284,10 +284,11 @@ export const PUBLIC_EDITORIAL_ORIGIN = 'https://cheerfulmusic.com'
 const publishedSongMedia = /^\/api\/public\/artists\/[\w-]+\/songs\/[\w-]+\/\d+\/(?:cover|audio)(?:[?#]|$)/
 const publicSummitMedia = /^\/media\/recommendations\/nyc-summit-[a-z0-9-]+-[a-f0-9]{12}-(?:cover\.jpg|original\.mp3)(?:[?#]|$)/
 const publicEditorialMedia = /^\/api\/public\/editorial\/(?:banner-images\/[\w-]+|uploads\/[\w-]+\/(?:cover|audio))(?:[?#]|$)/
+const publicEventMedia = /^\/brand\/events\/[a-z0-9/-]+\.(?:webp|jpg|png)(?:[?#]|$)/
 
 export function publicSongMediaUrl(path: string, hostname: string, origin = PUBLIC_EDITORIAL_ORIGIN) {
   if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return path
-  return publishedSongMedia.test(path) || publicSummitMedia.test(path) || publicEditorialMedia.test(path) ? new URL(path, origin).href : path
+  return publishedSongMedia.test(path) || publicSummitMedia.test(path) || publicEditorialMedia.test(path) || publicEventMedia.test(path) ? new URL(path, origin).href : path
 }
 
 export const refKey = (ref: Ref) => `${ref.source}:${ref.id}:${ref.version}`

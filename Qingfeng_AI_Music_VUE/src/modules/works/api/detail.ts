@@ -12,6 +12,8 @@ export interface GenerationTask { id: string; revisionId: string; requestKey?:st
 export const closeTaskChecking=(work:string,task:string)=>call<GenerationTask>(`app/works/${work}/generations/${task}/close-checking`,'POST',{acknowledge:true})
 async function call<T>(path: string, method = 'GET', body?: unknown) { await ensureCreator(); return requestJson<T>(path, method, body) }
 export const listRevisions = (work: string) => call<Revision[]>(`app/works/${work}/lyrics`)
+export const renameAudioTitle = (work:string,asset:string,workVersion:number,previousTitle:string|null,title:string) =>
+  call<{asset:AudioAsset;work:import('../../studio').Work}>(`app/works/${work}/audio/${asset}/title`,'PUT',{workVersion,previousTitle,title})
 export async function generateLyrics(work: string, workVersion: number, requestKey: string, language: string, instructions = '', baseRevisionId?: string, structure?: LyricsStructure, rewriteSource?: string) {
   await ensureCreator()
   const owner = currentCreatorId()
@@ -155,8 +157,9 @@ export const songShareVideoFile = (work: string, asset: string, id: string) =>
   apiUrl(versionSharesPath(work, asset) + '/video/' + encodeURIComponent(id) + '/file')
 
 const publicStoryPath = (id: string) => 'app/song-listening/' + encodeURIComponent(id) + '/story'
-export const getPublicStory = (id: string) => call<{text: string}>(publicStoryPath(id))
-export const savePublicStory = (id: string, text: string) => call<{text: string}>(publicStoryPath(id), 'PUT', { text })
+export interface PublicStory { text: string; reviewTarget?: string; review?: import('../../../shared/http/text-reviews').TextReview | null }
+export const getPublicStory = (id: string) => call<PublicStory>(publicStoryPath(id))
+export const savePublicStory = (id: string, text: string) => call<PublicStory>(publicStoryPath(id), 'PUT', { text })
 export const revokeSongShare = (work: string, asset: string) => call<void>(versionSharesPath(work, asset), 'DELETE')
 export const revokeShares = (work: string) => call<void>(`app/works/${work}/shares`, 'DELETE')
 

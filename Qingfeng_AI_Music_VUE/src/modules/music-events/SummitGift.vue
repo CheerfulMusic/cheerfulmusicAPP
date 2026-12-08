@@ -16,6 +16,7 @@ defineEmits<{ pickup: [] }>()
       </div>
       <span class="gift-number">{{ reward.badgeNumber }}</span>
     </div>
+    <p class="gift-location"><span>{{ t('领取地点') }}</span><strong lang="en">Booth 517</strong></p>
     <div v-if="reward.state === 'AWARDED' && reward.claimOpen" class="gift-action">
       <button class="button creation-primary" type="button" :disabled="busy" @click="$emit('pickup')">
         {{ t(busy ? '正在获取领取码…' : '出示熊猫领取码') }} <NavIcon name="arrow" />
@@ -33,6 +34,8 @@ defineEmits<{ pickup: [] }>()
 .gift-copy .gift-state { color:#ba3022; font-weight:650; }
 .gift-state::before { content:'●'; margin-right:5px; font-size:8px; vertical-align:middle; }
 .gift-number { max-width:100px; flex:none; padding-left:10px; border-left:1px dashed #efcfc4; font-size:12px; color:#a53125; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.gift-location { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 10px; margin:0; padding:0 13px 12px; color:#66574f; font-size:13px; }
+.gift-location strong { color:#a53125; font-size:17px; font-weight:700; }
 .gift-action { border-top:1px dashed #efcfc4; padding:10px 12px 12px; }
 .gift-action button { width:100%; display:flex; justify-content:center; align-items:center; gap:9px; min-height:44px; background:#cf3423; color:#fff; border:0; border-radius:8px; font-size:15px; font-weight:650; }
 .gift-action :deep(svg) { width:16px; height:16px; }

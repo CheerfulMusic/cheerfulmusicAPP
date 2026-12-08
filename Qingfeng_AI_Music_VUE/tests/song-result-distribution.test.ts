@@ -9,6 +9,7 @@ import { setLocale } from '../src/shared/i18n'
 vi.mock('../src/modules/distribution/api', () => ({
   distributionFormal: true, distributionPublicEntry: true, distributionServerPreview: false,
 }))
+vi.mock('../src/shared/identity/music-membership', () => ({ allowMusicAdjustment:async()=>true,memberMusicLocked:()=>false }))
 
 afterEach(() => setLocale('zh-CN'))
 const work = { id: 'work-a', title: '晚风', recipient: '', occasion: '', story: '', message: '', style: '',
@@ -24,11 +25,26 @@ async function result(finalized = true) {
   await router.push('/works/work-a')
   const view = mount(SongResult, {
     props: { work, asset: finalized ? { ...recording, finalizedTitle: work.title } : recording,
-      title: work.title, renameSong: vi.fn(), publicationAction: '发布到广场' },
+      title: work.title, renameSong: vi.fn(), canRename:true, publicationAction: '发布到广场' },
     global: { plugins: [createPinia(), router], stubs: { SyncedLyrics: true, AudioPreparation: true } },
   })
   return { view, router }
 }
+
+it('allows renaming a private finalized recording, hides it on publication and restores it when private', async () => {
+  const {view}=await result()
+  try {
+    await view.get('.song-rename-button').trigger('click')
+    await Promise.resolve()
+    await view.get('#result-title-input').setValue('夜色里的风')
+    await view.get('.song-title-form').trigger('submit')
+    expect(view.props('renameSong')).toHaveBeenCalledWith('夜色里的风')
+    await view.setProps({canRename:false})
+    expect(view.find('.song-rename-button').exists()).toBe(false)
+    await view.setProps({canRename:true})
+    expect(view.find('.song-rename-button').exists()).toBe(true)
+  } finally {view.unmount()}
+})
 
 it('opens distribution for the selected recording and follows version changes', async () => {
   const { view, router } = await result()
@@ -52,15 +68,17 @@ it('keeps unfinished recordings out of distribution until finalized', async () =
   } finally { view.unmount() }
 })
 
-it('renames a finalized recording until its Discover title is locked', async () => {
+it('uses current publication permission and allows renaming again after returning to private', async () => {
   const { view } = await result()
   try {
     await view.get('.song-rename-button').trigger('click')
     await view.get('#result-title-input').setValue('新的歌名')
     await view.get('.song-title-form').trigger('submit')
     expect(view.props('renameSong')).toHaveBeenCalledExactlyOnceWith('新的歌名')
-    await view.setProps({ asset: { ...recording, finalizedTitle: '新的歌名', discoverTitleLocked: true } })
+    await view.setProps({ canRename:false, asset: { ...recording, finalizedTitle: '新的歌名', discoverTitleLocked: true } })
     expect(view.find('.song-rename-button').exists()).toBe(false)
+    await view.setProps({canRename:true})
+    expect(view.find('.song-rename-button').exists()).toBe(true)
   } finally { view.unmount() }
 })
 
@@ -73,4 +91,38 @@ it('uses translated compact copy and hides distribution for imported audio', asy
     await view.setProps({ asset: { ...recording, origin: 'IMPORTED', finalizedTitle: work.title } })
     expect(view.find('.song-distribution-entry').exists()).toBe(false)
   } finally { view.unmount() }
+})
+
+it('allows making private while publication prerequisites are blocked, keeping replacement disabled', async () => {
+  const {view}=await result()
+  try {
+    await view.setProps({publicationAction:'设为私密',publicationBlocked:true,canReplacePublication:true})
+    const actions=view.findAll<HTMLButtonElement>('.song-more-panel button')
+    expect(actions[0]!.element.disabled).toBe(false)
+    expect(actions[1]!.element.disabled).toBe(true)
+    actions[0]!.element.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+    await view.setProps({publicationBusy:true,publicationNotice:'正在设为私密…'})
+    expect(actions[0]!.element.disabled).toBe(true)
+    expect(actions[0]!.attributes('aria-busy')).toBe('true')
+    expect(view.get('.song-actions .publication-feedback[role="status"]').text()).toBe('正在设为私密…')
+    actions[0]!.element.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+    await view.setProps({publicationBusy:false,publicationFailure:true,publicationNotice:'暂时无法更新歌曲发布状态，请重试。'})
+    expect(view.get('.song-actions .publication-feedback[role="alert"]').text()).toContain('请重试')
+  } finally {view.unmount()}
+})
+
+it('still blocks a new publication until its prerequisites are ready', async () => {
+  const {view}=await result()
+  try {
+    await view.setProps({publicationAction:'发布到广场',publicationBlocked:true})
+    const action=view.get<HTMLButtonElement>('.song-more-panel button')
+    expect(action.element.disabled).toBe(true)
+    action.element.click()
+    expect(view.emitted('publish')).toBeUndefined()
+    await view.setProps({publicationBlocked:false})
+    action.element.click()
+    expect(view.emitted('publish')).toHaveLength(1)
+  } finally {view.unmount()}
 })

@@ -6,13 +6,13 @@ import type {AudioAsset,Revision} from '../src/modules/works/api/detail'
 const api=vi.hoisted(()=>({
  work:vi.fn(),tasks:vi.fn(),system:vi.fn(),quick:vi.fn(),audio:vi.fn(),selection:vi.fn(),usage:vi.fn(),revision:vi.fn(),
  push:vi.fn(),replace:vi.fn(),paid:vi.fn(),retryArchive:vi.fn(),preflight:vi.fn(),prepareLyrics:vi.fn(),audioReference:vi.fn(),
- publication:vi.fn(),publish:vi.fn(),covers:vi.fn(),restoreRemake:vi.fn(),finalize:vi.fn(),finalizeAndPublish:vi.fn(),intent:vi.fn(),reviews:vi.fn(),saveRevision:vi.fn(),lyricsReady:false,lyricsNeedSave:false,authenticated:false,
+ publication:vi.fn(),publish:vi.fn(),makePrivate:vi.fn(),covers:vi.fn(),restoreRemake:vi.fn(),finalize:vi.fn(),finalizeAndPublish:vi.fn(),intent:vi.fn(),reviews:vi.fn(),saveRevision:vi.fn(),lyricsReady:false,lyricsNeedSave:false,authenticated:false,
  route:{params:{id:'work-a'},query:{}} as {params:{id:string};query:Record<string,string|undefined>},
 }))
 vi.mock('vue-router',()=>({useRoute:()=>reactive(api.route),useRouter:()=>({push:api.push,replace:api.replace}),onBeforeRouteLeave:vi.fn(),onBeforeRouteUpdate:vi.fn()}))
 vi.mock('../src/modules/studio',()=>({loadWork:api.work}))
 vi.mock('../src/shared/http/system',()=>({getSystemInfo:api.system}))
-vi.mock('../src/modules/artist/api/artist',async original=>({...await original<typeof import('../src/modules/artist/api/artist')>(),getSongPublication:api.publication,publishSongEverywhere:api.publish}))
+vi.mock('../src/modules/artist/api/artist',async original=>({...await original<typeof import('../src/modules/artist/api/artist')>(),getSongPublication:api.publication,publishSongEverywhere:api.publish,makeSongPrivate:api.makePrivate}))
 vi.mock('../src/shared/identity/account-state',()=>({accountState:{get value(){return {authenticated:api.authenticated}}}}))
 vi.mock('../src/shared/http/api-client',async original=>({...await original<typeof import('../src/shared/http/api-client')>(),currentCreatorId:()=> 'fixture-owner'}))
 vi.mock('../src/modules/works/api/detail',async original=>({...await original<typeof import('../src/modules/works/api/detail')>(),listTasks:api.tasks,listAudio:api.audio,getUsage:api.usage,getRevision:api.revision,submitTask:api.paid,retryTaskArchive:api.retryArchive,preflightGeneration:api.preflight,audioReferenceAvailable:api.audioReference,finalizeAudioVersion:api.finalize,finalizeAndPublishAudio:api.finalizeAndPublish,getFinalizationPublication:api.intent,saveRevision:api.saveRevision}))
@@ -26,14 +26,16 @@ vi.mock('../src/modules/studio/components/QuickCreationProgress.vue',async()=>{
  return {default:defineComponent({emits:['busy','resolved','checked'],setup(_,ctx){const message=ref('正在核对创作进度');onMounted(async()=>{try{const result=await api.quick();message.value=result?'正在制作音乐':'';ctx.emit('busy',!!result);ctx.emit('resolved',result);ctx.emit('checked',true)}catch{message.value='进度暂时无法读取';ctx.emit('checked',false)}});return()=>h('section',{class:'quick-progress'},message.value) }})}
 })
 vi.mock('../src/modules/works/components/SongResult.vue',()=>({default:{
- props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','canReplacePublication','finalizeReady','hasContinuation'],
+ props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','publicationBlocked','publicationNotice','publicationFailure','canReplacePublication','finalizeReady','hasContinuation','canRename'],
  emits:['publish','regenerate','replacePublication','finalize','unsaved'],
  template:`<section id="song-result">
   <img v-if="cover" :src="cover" alt="歌曲封面"><h2>{{title}}</h2><button>试听歌曲</button>
-  <p>{{ publicationLabel }}</p><button class="publish-result" :disabled="publicationBusy" @click="$emit('publish')">{{ publicationAction }}</button>
+  <p>{{ publicationLabel }}</p><button class="publish-result" :disabled="publicationBusy || (publicationAction !== '设为私密' && publicationBlocked)" @click="$emit('publish')">{{ publicationAction }}</button>
+  <p v-if="publicationNotice" class="publication-feedback" :role="publicationFailure ? 'alert' : 'status'">{{ publicationNotice }}</p>
   <button v-if="canReplacePublication" class="replace-publication" @click="$emit('replacePublication')">发布当前版本</button>
   <button v-if="asset.finalizationRequired && !asset.finalizedTitle" class="finalize-result" :disabled="!finalizeReady" @click="$emit('finalize')">确认定稿</button>
   <button class="regenerate-result" @click="$emit('regenerate')">调整音乐</button>
+  <button v-if="canRename" class="rename-result">修改歌名</button>
  </section>`,
 }}))
 vi.mock('../src/modules/works/components/LyricsPanel.vue',async()=>{
@@ -70,6 +72,7 @@ beforeEach(()=>{
  Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value(){this.open=false;this.dispatchEvent(new Event('close'))}})
  api.covers.mockRejectedValue(new Error('offline'))
  api.publication.mockResolvedValue(privateState)
+ api.makePrivate.mockResolvedValue(privateState)
  api.intent.mockResolvedValue(null)
  api.reviews.mockResolvedValue([])
  api.preflight.mockResolvedValue({notice:''})
@@ -376,4 +379,82 @@ it.each(['title','cover','withdrawn'])('still confirms intentional publication c
  mount();await flush()
  expect(document.querySelector<HTMLDialogElement>('.song-publication-dialog')?.open).toBe(true)
  expect(api.publish).not.toHaveBeenCalled()
+})
+
+it.each([[false,false],[false,true],[true,false],[true,true]])('keeps a previously published title locked: onDiscover=%s, locked=%s',async (published,locked)=>{
+ api.authenticated=true
+ const finalized={...audio,finalizationRequired:true,finalizedTitle:'定稿后的名字',discoverTitleLocked:locked}
+ api.audio.mockResolvedValue([finalized]);api.selection.mockResolvedValue({asset:finalized,version:1})
+ api.publication.mockResolvedValue(published?{...privateState,published:true,song:{assetId:audio.id,onDiscover:true}}:privateState)
+ mount();await flush()
+ expect(visible('.rename-result')).toBe(!published&&!locked)
+ expect(document.querySelector('#song-result h2')?.textContent).toBe('定稿后的名字')
+})
+
+function publicRecording() {
+ api.authenticated=true
+ const finalized={...audio,finalizationRequired:true,finalizedTitle:confirmed.title}
+ api.audio.mockResolvedValue([finalized]);api.selection.mockResolvedValue({asset:finalized,version:1})
+ api.publication.mockResolvedValue({...privateState,published:true,song:{id:'public-record',assetId:audio.id,version:5,title:confirmed.title,coverId:null,onDiscover:true}})
+}
+
+it('makes a public song private without another visibility read and prevents repeated submission',async()=>{
+ publicRecording();mount();await flush()
+ const response=deferred<typeof privateState>();api.makePrivate.mockReturnValue(response.promise)
+ api.publication.mockClear();api.publication.mockRejectedValue(new Error('读取发布状态超时'))
+ const button=document.querySelector<HTMLButtonElement>('.publish-result')!
+ button.click();button.click();await flush()
+ expect(api.makePrivate).toHaveBeenCalledExactlyOnceWith('work-a')
+ expect(api.publication).not.toHaveBeenCalled()
+ expect(button.disabled).toBe(true)
+ expect(document.querySelector('#song-result .publication-feedback')?.textContent).toContain('正在设为私密')
+ response.resolve(privateState);await flush()
+ expect(document.querySelector('#song-result .publication-feedback')?.textContent).toContain('已从广场和歌手主页撤下')
+ expect(button.disabled).toBe(false);expect(button.textContent).toBe('发布到广场')
+})
+
+it.each(['WAITING_COVER','PUBLISH_QUEUED'])('allows privacy while finalization status remains %s and the cover read is pending',async state=>{
+ vi.useFakeTimers();publicRecording()
+ api.covers.mockReturnValue(new Promise(()=>{}))
+ api.intent.mockResolvedValueOnce({requestId:'pending-request',assetId:audio.id,state}).mockRejectedValue(new Error('状态查询超时'))
+ mount();await flush();await vi.advanceTimersByTimeAsync(5000);await flush()
+ const button=document.querySelector<HTMLButtonElement>('.publish-result')!
+ expect(button.textContent).toBe('设为私密');expect(button.disabled).toBe(false)
+ button.click();await flush()
+ expect(api.makePrivate).toHaveBeenCalledExactlyOnceWith('work-a')
+ expect(document.querySelector('.finalization-notice')).toBeNull()
+ expect(document.querySelector('#song-result .publication-feedback')?.textContent).toContain('已从广场和歌手主页撤下')
+})
+
+it('shows privacy failure beside the song actions and lets the user retry',async()=>{
+ publicRecording();mount();await flush()
+ api.makePrivate.mockRejectedValueOnce(new Error('请求超时，请核对后重试。'))
+ document.querySelector<HTMLButtonElement>('.publish-result')!.click();await flush()
+ expect(document.querySelector('#song-result .publication-feedback[role="alert"]')?.textContent).toContain('请求超时')
+ expect(document.querySelector<HTMLButtonElement>('.publish-result')!.disabled).toBe(false)
+ expect(document.querySelector('#song-result')?.textContent).toContain('已公开 · 广场和歌手主页')
+ document.querySelector<HTMLButtonElement>('.publish-result')!.click();await flush()
+ expect(api.makePrivate).toHaveBeenCalledTimes(2)
+ expect(document.querySelector('#song-result .publication-feedback[role="alert"]')).toBeNull()
+})
+
+it('ignores an older in-flight finalization response after privacy succeeds',async()=>{
+ publicRecording();const status=deferred<unknown>();api.intent.mockReturnValue(status.promise)
+ mount();await flush()
+ document.querySelector<HTMLButtonElement>('.publish-result')!.click();await flush()
+ status.resolve({requestId:'stale-request',assetId:audio.id,state:'PUBLISH_QUEUED'});await flush()
+ expect(document.querySelector('.finalization-notice')).toBeNull()
+ expect(document.querySelector<HTMLButtonElement>('.publish-result')!.textContent).toBe('发布到广场')
+})
+
+it('does not apply a privacy response to another work after navigation',async()=>{
+ api.route=reactive(api.route);publicRecording();mount();await flush()
+ const response=deferred<typeof privateState>();api.makePrivate.mockReturnValue(response.promise)
+ document.querySelector<HTMLButtonElement>('.publish-result')!.click();await flush()
+ const other={...audio,id:'other-audio',workId:'work-b',finalizedTitle:'另一首歌'}
+ api.audio.mockResolvedValue([other]);api.selection.mockResolvedValue({asset:other,version:1})
+ api.route.params.id='work-b';await flush()
+ response.resolve(privateState);await flush()
+ expect(document.querySelector('#song-result .publication-feedback')).toBeNull()
+ expect(api.makePrivate).toHaveBeenCalledExactlyOnceWith('work-a')
 })

@@ -67,6 +67,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
         boolean legacySample = ("GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod()))
                 && path.endsWith(".mp3") && RecommendationOssRedirect.isSamplePath(path);
         boolean read = "GET".equals(request.getMethod()) || "HEAD".equals(request.getMethod());
+        boolean downloadLink = read && path.matches("/api/public/download-links/[A-Za-z0-9_-]{1,2048}\\.[A-Za-z0-9_-]{43}(?:/file)?");
         boolean publicGift = read && path.matches("/api/public/gifts/[A-Za-z0-9_-]{43}(?:/audio|/cover)?")
                 && !CreatorSessionFilter.isGiftDownload(request);
         boolean publicSong = read && (path.matches("/api/songs/[A-Za-z0-9_-]{43}/(?:public|community|audio|cover|thumbnail[.]png|whatsapp-cover[.]jpg)")
@@ -85,7 +86,7 @@ public final class InviteGateFilter extends OncePerRequestFilter {
                 || ("GET".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[a-z0-9-]{1,64}/(?:lyrics|creation-reference)"))
                 || ("POST".equals(request.getMethod()) && path.matches("/api/public/hot-songs/[A-Za-z0-9_-]{1,64}/play"));
         boolean summitMedia = read && RecommendationOssRedirect.isSummitMediaPath(path);
-        if (!apiLike || publicSong || songPlay || publicGift || publicArtist
+        if (!apiLike || downloadLink || publicSong || songPlay || publicGift || publicArtist
                 || publicDiscoverSong || listening || legacySample || publicLogin || summitMedia || ENTRANCES.contains(path) || analytics || hotSong || webhook
                 || logout || summitScan || (summitLogin && gate.hasPendingSummitScan(request)) || gate.expiresAt(request) > 0) {
             chain.doFilter(request, response);

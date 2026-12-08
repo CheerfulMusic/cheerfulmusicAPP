@@ -18,7 +18,7 @@ const analyticsAllowed = useAnalyticsNavigationAccess(open)
 const contactText = ref<HTMLElement>()
 const copyStatus = ref('')
 const authenticated = computed(() => accountState.value.authenticated || logtoState.value.authenticated)
-const accountPage = computed(() => route.name === 'identity' || route.name === 'account-orders')
+const accountPage = computed(() => route.name === 'identity' || route.name === 'account-orders' || route.name === 'credit-history')
 const contact = computed(() => logtoState.value.authenticated
   ? logtoState.value.email || maskedPhoneLabel(logtoState.value.phoneMasked)
   : accountState.value.email)
@@ -96,6 +96,7 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outside); wi
           <RouterLink to="/profile"><NavIcon name="account" />{{ t('我的资料') }}</RouterLink>
           <RouterLink to="/account"><NavIcon name="account-settings" />{{ t('账号管理') }}</RouterLink>
           <RouterLink to="/account/orders"><NavIcon name="orders" />{{ t('我的订单') }}</RouterLink>
+          <RouterLink to="/account/credits"><NavIcon name="coins" />{{ t('积分消费记录') }}</RouterLink>
           <RouterLink to="/works"><NavIcon name="music" />{{ t('我的音乐') }}</RouterLink>
           <RouterLink v-if="analyticsAllowed" to="/analytics"><NavIcon name="dashboard" />{{ t('数据看板') }}</RouterLink>
           <button type="button" class="account-sign-out" :disabled="accountLoggingOut" @click="signOut"><NavIcon name="logout" />{{ accountLoggingOut ? t('正在处理…') : t('退出登录') }}</button>

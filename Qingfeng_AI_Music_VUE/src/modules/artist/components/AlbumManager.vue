@@ -4,6 +4,8 @@ import { t } from '../../../shared/i18n'
 import { ApiError } from '../../../shared/http/api-client'
 import { deleteAlbum, ownAlbums, ownerAlbumCover, saveAlbum, albumPath, type Album } from '../api/albums'
 import { type ArtistProfile } from '../api/artist'
+import ImageReviewNotice from '../../../shared/media/ImageReviewNotice.vue'
+import TextReviewNotice from '../../../shared/media/TextReviewNotice.vue'
 
 const props=defineProps<{profile: ArtistProfile}>()
 const albums=ref<Album[]>([]), loaded=ref(false), busy=ref(false), notice=ref(''), error=ref('')
@@ -61,9 +63,10 @@ async function save(published: boolean) {
   try {
     const updated=await saveAlbum(entry.id,body)
     albums.value=[updated,...albums.value.filter(item=>item.id!==updated.id)]
-    editing.value=undefined; clearPreview(); notice.value=published?'专辑已公开。':'专辑已保存为草稿。'
+    editing.value=undefined; clearPreview(); notice.value=published && !updated.published
+      ? '专辑已保存，名称审核通过后可公开。' : published?'专辑已公开，请查看各项审核状态。':'专辑已保存为草稿。'
   } catch (cause) {
-    error.value=cause instanceof ApiError && cause.status===409 ? '专辑已在其他窗口更新，请重新载入后编辑。' : '专辑未保存，请检查选曲和网络后重试。'
+    error.value=cause instanceof ApiError && cause.status===409 ? '专辑内容或审核结果已更新，请重新载入后编辑。' : '专辑未保存，请检查选曲和网络后重试。'
   } finally { busy.value=false }
 }
 async function remove(entry: Album) {
@@ -83,10 +86,15 @@ onBeforeUnmount(clearPreview)
     <div v-if="loaded && !editing">
       <button class="button secondary" type="button" :disabled="busy" @click="edit()">{{ t('新建专辑') }}</button>
       <ul class="album-items"><li v-for="album in albums" :key="album.id">
-        <strong>{{ album.title }}</strong><small>{{ t(album.published?'已公开':'草稿') }} · {{ t('{count} 首歌曲',{count:album.tracks.length}) }}</small>
+        <strong>{{ album.title || t('名称审核中') }}</strong><small>{{ t(album.published?'已公开':'草稿') }} · {{ t('{count} 首歌曲',{count:album.tracks.length}) }}</small>
         <button type="button" :disabled="busy" @click="edit(album)">{{ t('编辑') }}</button>
         <RouterLink v-if="album.published && profile.published && profile.publicId && album.tracks.length" :to="albumPath(profile.publicId,album.id)">{{ t('查看专辑') }}</RouterLink>
         <button type="button" :disabled="busy" @click="remove(album)">{{ t('删除') }}</button>
+        <div class="album-reviews">
+          <ImageReviewNotice kind="ALBUM_COVER" :target="album.id" @changed="$event.status === 'APPROVED' && load()" />
+          <TextReviewNotice kind="ALBUM_TITLE" :target="album.id" @changed="$event.status === 'APPROVED' && load()" />
+          <TextReviewNotice kind="ALBUM_DESCRIPTION" :target="album.id" @changed="$event.status === 'APPROVED' && load()" />
+        </div>
       </li></ul>
     </div>
     <form v-if="editing" @submit.prevent="save(editing.published)">
@@ -126,6 +134,7 @@ input:not([type=file]),textarea,select { padding: .55rem; border: 1px solid #d9c
 .album-items { list-style: none; padding: 0; } .album-items li,.album-buttons,.album-cover-preview { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .album-items li,.album-selection li { padding: .6rem 0; border-bottom: 1px solid #e4dce2; }
 .album-items small { margin-right: auto; } .album-selection { padding-left: 1.5rem; }
+.album-reviews { flex-basis: 100%; min-width: 0; }
 .album-selection button { margin-left: .4rem; }
 button:not(.button) { min-height: 2.4rem; color: inherit; background: transparent; border: 1px solid #ded8e2; border-radius: .5rem; padding: .16rem .55rem; cursor: pointer; }
 img { border-radius: .5rem; object-fit: cover; }

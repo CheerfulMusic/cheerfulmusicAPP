@@ -121,7 +121,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             content.add(Map.of("type", "image_url", "image_url",
                 Map.of("url", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(photo))));
         }
-        String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + structure.instruction()
+        String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + PhotoLyricsWriter.TITLE_INSTRUCTION + structure.instruction()
             + (cantonese ? CANTONESE_BRIEF : "");
         try {
             var response = LyricsHttpTransport.post(client, endpoint, key, requestBody(prompt, content, 3800, true),
@@ -186,6 +186,12 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             + (CantonesePhotoLyrics.requested(request.language()) ? CANTONESE_BRIEF : "");
         String body = requestBody(prompt, json.writeValueAsString(material), 4000, true);
         return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText);
+    }
+
+    @Override public String correctMixedLanguage(LyricsWriter.SectionRepair request) {
+        String body = requestBody(LyricsLanguageRepair.instructions(),
+            json.writeValueAsString(LyricsLanguageRepair.material(request)), 4000, false);
+        return LyricsLanguageRepair.post(client, endpoint, key, body, request, this::outputText);
     }
 
     private String requestBody(String prompt, Object content, int maxTokens, boolean structured) {

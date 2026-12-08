@@ -36,4 +36,12 @@ class ImageModerationReviewControllerTest {
                 controller.decide(auth, "task", new ImageModerationReviewController.Decision(false, "reviewed")).getStatusCode());
         verify(images).decide("task", false, "reviewer", "reviewed");
     }
+
+    @Test void rejectingWithoutUserFacingFeedbackIsNotAllowed() {
+        when(staff.require(auth)).thenReturn(new OpsStaff.Profile("reviewer", "Reviewer", true, true, false, false));
+        var error=assertThrows(com.qingfeng.music.common.exception.DomainException.class,
+                ()->controller.decide(auth,"task",new ImageModerationReviewController.Decision(false,"  ")));
+        assertEquals("INVALID_IMAGE_REVIEW_NOTE",error.code());
+        verifyNoInteractions(images);
+    }
 }

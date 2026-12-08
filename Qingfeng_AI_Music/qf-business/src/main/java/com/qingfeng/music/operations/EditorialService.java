@@ -20,7 +20,7 @@ public final class EditorialService {
     private static final String CAROUSEL = "discover.carousel";
     public static final String SUMMIT_PLAYLIST = "summit.new-york";
     private static final Set<String> SHARED_PUBLIC_PLACEMENTS = Set.of(
-            SUMMIT_PLAYLIST, "discover.featured", "discover.vocal", "discover.genre.jazz-soul",
+            SUMMIT_PLAYLIST, CAROUSEL, "discover.featured", "discover.vocal", "discover.genre.jazz-soul",
             "discover.genre.electronic", "discover.genre.global-pop", "discover.genre.folk", "discover.genre.rock",
             "discover.playlist.mandopop", "discover.playlist.electronic", "discover.playlist.global-pop",
             "discover.playlist.hip-hop-rnb", "discover.playlist.christmas",
@@ -87,21 +87,11 @@ public final class EditorialService {
 
     private static Layout visibleLayout(Release release, boolean publicAudience) {
         if (!publicAudience || SHARED_PUBLIC_PLACEMENTS.contains(release.key())) return release.layout();
-        return CAROUSEL.equals(release.key()) ? publicLayout(release.layout()) : null;
+        return null;
     }
 
     private static boolean isPublicPlacement(String key) {
         return CAROUSEL.equals(key) || SHARED_PUBLIC_PLACEMENTS.contains(key);
-    }
-
-    private static boolean isPublicRelease(TrackRef ref) {
-        return ref.source() == EditorialCatalog.Source.PUBLIC_RELEASE;
-    }
-
-    private static Layout publicLayout(Layout layout) {
-        if (layout.publicItems() != null) return new Layout(layout.enabled(), layout.publicItems());
-        // Older releases can still use the original public ranking until a public snapshot is available.
-        return !layout.enabled() || layout.items().isEmpty() ? new Layout(layout.enabled(), List.of()) : null;
     }
 
     public UUID uploadBanner(String actor, byte[] image) {
@@ -131,8 +121,7 @@ public final class EditorialService {
     }
 
     private static Stream<TrackRef> bannerItems(Layout layout, boolean publicAudience) {
-        var publicItems = layout.publicItems() == null ? Stream.<TrackRef>empty() : layout.publicItems().stream();
-        return publicAudience ? publicItems : Stream.concat(layout.items().stream(), publicItems);
+        return layout.items().stream();
     }
 
     public record UploadUsage(String key, boolean draft, boolean published, long publishedVersion) {}
@@ -188,9 +177,7 @@ public final class EditorialService {
     public Placement save(String key, long revision, long published, Layout draft) {
         return store.edit(key, current -> {
             checkVersion(current, revision, published);
-            var next = draft != null && draft.publicItems() == null && current.draft().publicItems() != null
-                    ? new Layout(draft.enabled(), draft.items(), current.draft().publicItems()) : draft;
-            var updated = new Placement(key, revision + 1, published, validate(key, next));
+            var updated = new Placement(key, revision + 1, published, validate(key, draft));
             store.save(updated);
             return updated;
         });
@@ -217,8 +204,7 @@ public final class EditorialService {
 
     private PublicationReview reviewLayout(String key, long published, Long target, Layout layout, Instant now) {
         var invited = audienceReview(layout, now);
-        var guest = CAROUSEL.equals(key) ? audienceReview(publicLayout(layout), now)
-                : SHARED_PUBLIC_PLACEMENTS.contains(key) ? audienceReview(layout, now) : null;
+        var guest = SHARED_PUBLIC_PLACEMENTS.contains(key) ? invited : null;
         return new PublicationReview(published, target, layout.enabled(), now, invited, guest, null);
     }
 
@@ -227,7 +213,7 @@ public final class EditorialService {
         var entries = layout.items().stream().map(ref -> {
             var track = catalog.find(ref).map(item -> displayTrack(ref, item))
                     .orElseThrow(() -> invalid("曲目 " + ref.id() + " 已不可用"));
-            if (layout.enabled() && (track.audio() == null || track.audio().isBlank()))
+            if (layout.enabled() && ref.source() != EditorialCatalog.Source.EVENT && (track.audio() == null || track.audio().isBlank()))
                 throw invalid("《" + track.title() + "》缺少音频地址");
             if (layout.enabled() && (track.cover() == null || track.cover().isBlank()) && ref.artwork() == null
                     && (ref.banner() == null || ref.banner().desktopImage() == null))
@@ -315,12 +301,11 @@ public final class EditorialService {
     }
 
     private static boolean matchesReference(TrackRef ref, String songId, long version) {
-        return isPublicRelease(ref) && ref.id().equals(songId) && ref.version() == version;
+        return ref.source() == EditorialCatalog.Source.PUBLIC_RELEASE && ref.id().equals(songId) && ref.version() == version;
     }
 
     private static Layout replaceReference(Layout layout, String songId, long fromVersion, long toVersion) {
-        return new Layout(layout.enabled(), replaceReference(layout.items(), songId, fromVersion, toVersion),
-                layout.publicItems() == null ? null : replaceReference(layout.publicItems(), songId, fromVersion, toVersion));
+        return new Layout(layout.enabled(), replaceReference(layout.items(), songId, fromVersion, toVersion));
     }
 
     private static List<TrackRef> replaceReference(List<TrackRef> refs, String songId, long fromVersion, long toVersion) {
@@ -353,14 +338,10 @@ public final class EditorialService {
     private Layout validate(String key, Layout layout) {
         if (layout == null || layout.items() == null) throw invalid("请提供栏目配置");
         validateItems(key, layout.items());
-        if (layout.publicItems() != null) {
-            if (!CAROUSEL.equals(key)) throw invalid("公开轮播配置只适用于广场轮播");
-            validateItems(key, layout.publicItems());
-            if (!layout.publicItems().stream().allMatch(EditorialService::isPublicRelease))
-                throw invalid("公开轮播只支持已公开发布的歌曲");
-        }
-        return new Layout(layout.enabled(), List.copyOf(layout.items()),
-                layout.publicItems() == null ? null : List.copyOf(layout.publicItems()));
+        if (layout.publicItems() != null && !CAROUSEL.equals(key))
+            throw invalid("公开轮播配置只适用于广场轮播");
+        // Read old payloads without rewriting history; every new save or release has one canonical list.
+        return new Layout(layout.enabled(), List.copyOf(layout.items()));
     }
 
     private void validateItems(String key, List<TrackRef> items) {
@@ -375,6 +356,8 @@ public final class EditorialService {
                 throw invalid("歌曲引用无效");
             if (ref.group() != null && (!key.startsWith("discover.genre.") || !List.of("square", "wide").contains(ref.group())))
                 throw invalid("歌曲展示分组无效");
+            if (ref.source() == EditorialCatalog.Source.EVENT && !CAROUSEL.equals(key))
+                throw invalid("活动横幅只适用于广场轮播");
             if (ref.artwork() != null && (!"discover.carousel".equals(key)
                     || !ref.artwork().matches("walked-far|mascot|prayer|christmas|slot-[0-4]")))
                 throw invalid("轮播横幅引用无效");

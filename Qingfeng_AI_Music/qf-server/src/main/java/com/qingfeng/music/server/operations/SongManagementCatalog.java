@@ -20,7 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 final class SongManagementCatalog {
     enum Source { WORK, UPLOAD, SAMPLE }
     record Song(Source source,String id,String title,String artist,String ownerId,String status,
-                long recordings,Instant createdAt,String cover,Double duration) {}
+                long recordings,Instant createdAt,String cover,Double duration,String ownerEmail,boolean awaitingTitle,String selectedRecordingId) {}
     record Page(List<Song> items,boolean hasMore) {}
     record Recording(String id,String title,Integer version,String origin,String contentType,long bytes,
                      Double duration,Instant createdAt,String fingerprint,String audio,boolean nativeWav) {}
@@ -53,66 +53,117 @@ final class SongManagementCatalog {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
+    private static String audioWhere(String alias) {
+        return alias + ".content_type LIKE 'audio/%' AND " + alias + ".byte_size>0 AND NULLIF(TRIM(" + alias + ".storage_key),'') IS NOT NULL"
+                + " AND NOT EXISTS(SELECT 1 FROM media_asset_annotation hidden WHERE hidden.asset_id=" + alias + ".id AND hidden.deleted_at IS NOT NULL)"
+                + " AND (NOT EXISTS(SELECT 1 FROM section_edit e WHERE e.task_id=" + alias + ".generation_task_id)"
+                + " OR EXISTS(SELECT 1 FROM generation_task finished WHERE finished.id=" + alias + ".generation_task_id AND finished.status='SUCCEEDED'))";
+    }
+    private static String identityValue(String column) {
+        return "COALESCE((SELECT NULLIF(TRIM(o."+column+"),'') FROM creator_oidc_identity o WHERE o.creator_id=w.owner_id LIMIT 1),"
+                + "(SELECT NULLIF(TRIM(o."+column+"),'') FROM creator_authing_identity o WHERE o.creator_id=w.owner_id LIMIT 1),"
+                + "(SELECT NULLIF(TRIM(o."+column+"),'') FROM creator_google_identity o WHERE o.creator_id=w.owner_id LIMIT 1))";
+    }
+    private static final String RECORDING_TITLE = """
+        COALESCE(NULLIF(TRIM(a.finalized_title),''),
+          CASE WHEN a.origin='GENERATED' AND TRIM(w.title) NOT IN ('智能创作','照片创作','照片生成','照片写歌') THEN NULLIF(TRIM(w.title),'') END,
+          NULLIF(TRIM(g.title),''),
+          CASE WHEN TRIM(w.title) IN ('照片创作','照片生成','照片写歌') THEN
+            (SELECT NULLIF(TRIM(l.title),'') FROM lyric_revision l WHERE l.work_id=w.id AND l.work_version=w.version ORDER BY l.created_at DESC,l.id DESC LIMIT 1) END,
+          NULLIF(TRIM(w.title),''),
+          (SELECT NULLIF(TRIM(l.title),'') FROM lyric_revision l WHERE l.work_id=w.id ORDER BY l.created_at DESC,l.id DESC LIMIT 1))
+        """;
+    private String workProjection() {
+        return "SELECT " + textProjection("'WORK'") + " source," + textProjection("w.id") + " id,"
+                + textProjection(RECORDING_TITLE) + " title,"
+                + textProjection("COALESCE(NULLIF(TRIM(p.stage_name),''),"+identityValue("display_name")+",'')") + " artist,"
+                + textProjection("w.owner_id") + " owner_id,"
+                + textProjection("CASE WHEN w.deleted_at IS NOT NULL THEN 'DELETED' WHEN EXISTS(SELECT 1 FROM artist_song_release r WHERE r.work_id=w.id AND r.show_on_profile=TRUE) THEN 'PUBLIC' ELSE 'PRIVATE' END") + " song_status,"
+                + "(SELECT COUNT(*) FROM media_asset m WHERE m.work_id=w.id AND "+audioWhere("m")+") recordings,w.created_at,"
+                + "(SELECT MAX(m.duration_s) FROM media_asset m WHERE m.work_id=w.id AND "+audioWhere("m")+") duration_s,"
+                + textProjection(identityValue("email")) + " owner_email,"
+                + "CASE WHEN a.origin='GENERATED' AND a.finalization_required=TRUE AND NULLIF(TRIM(a.finalized_title),'') IS NULL THEN TRUE ELSE FALSE END awaiting_title,"
+                + textProjection("a.id") + " selected_recording_id," + textProjection("w.title") + " raw_title "
+                + "FROM music_work w LEFT JOIN artist_profile p ON p.creator_id=w.owner_id "
+                + "LEFT JOIN media_asset a ON a.work_id=w.id AND a.id=COALESCE("
+                + "(SELECT m.id FROM work_audio_selection selection JOIN media_asset m ON m.id=selection.asset_id AND m.work_id=selection.work_id WHERE selection.work_id=w.id AND "+audioWhere("m")+" LIMIT 1),"
+                + "(SELECT m.id FROM media_asset m WHERE m.work_id=w.id AND "+audioWhere("m")+" AND NOT EXISTS(SELECT 1 FROM section_edit e WHERE e.task_id=m.generation_task_id) ORDER BY m.created_at DESC,m.id DESC LIMIT 1),"
+                + "(SELECT m.id FROM media_asset m WHERE m.work_id=w.id AND "+audioWhere("m")+" ORDER BY m.created_at DESC,m.id DESC LIMIT 1)) "
+                + "LEFT JOIN generation_task g ON g.id=a.generation_task_id AND g.work_id=w.id";
+    }
+    private Song songRow(java.sql.ResultSet r,int row) throws java.sql.SQLException {
+        var source=Source.valueOf(r.getString("source"));var id=r.getString("id");
+        return new Song(source,id,title(r.getString("title")),r.getString("artist"),r.getString("owner_id"),r.getString("song_status"),
+                r.getLong("recordings"),r.getTimestamp("created_at").toInstant(),base(source,id)+"/cover",r.getObject("duration_s",Double.class),
+                r.getString("owner_email"),r.getBoolean("awaiting_title"),r.getString("selected_recording_id"));
+    }
+    private static String pattern(String input) {
+        return "%"+input.strip().toLowerCase(Locale.ROOT).replace("!","!!").replace("%","!%").replace("_","!_")+"%";
+    }
+    private static String ownerSearch() {
+        return "(LOWER(songs.owner_id) LIKE ? ESCAPE '!' OR LOWER(songs.artist) LIKE ? ESCAPE '!' OR LOWER(songs.owner_email) LIKE ? ESCAPE '!'"
+                + " OR EXISTS(SELECT 1 FROM creator_oidc_identity u WHERE u.creator_id=songs.owner_id AND (LOWER(u.display_name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!'))"
+                + " OR EXISTS(SELECT 1 FROM creator_authing_identity u WHERE u.creator_id=songs.owner_id AND (LOWER(u.display_name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!'))"
+                + " OR EXISTS(SELECT 1 FROM creator_google_identity u WHERE u.creator_id=songs.owner_id AND (LOWER(u.display_name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!')))";
+    }
+    private static void patterns(List<Object> args,String pattern,int count) { for(int i=0;i<count;i++)args.add(pattern); }
     Page list(String query,String source,String status,Instant after,Instant before,int page) {
-        if(query==null||query.length()>100||page<0||page>10000)throw bad("搜索词或页码无效");
+        return list(query,"",source,status,after,before,page);
+    }
+    Page list(String query,String user,String source,String status,Instant after,Instant before,int page) {
+        if(query==null||query.length()>320||user==null||user.length()>320||page<0||page>10000)throw bad("搜索词或页码无效");
         if(!source.isBlank()&&!Set.of("WORK","UPLOAD","SAMPLE").contains(source))throw bad("歌曲来源无效");
         if(!status.isBlank()&&!Set.of("PUBLIC","PRIVATE","DELETED").contains(status))throw bad("歌曲状态无效");
+        if(after!=null&&before!=null&&!after.isBefore(before))throw bad("结束日期须晚于起始日期");
         var args=new ArrayList<Object>();
-        var union=new StringBuilder("""
-            SELECT %s source,%s id,%s title,%s artist,%s owner_id,
-              %s song_status,
-              (SELECT COUNT(*) FROM media_asset m WHERE m.work_id=w.id) recordings,w.created_at,
-              (SELECT MAX(m.duration_s) FROM media_asset m WHERE m.work_id=w.id) duration_s
-            FROM music_work w LEFT JOIN artist_profile p ON p.creator_id=w.owner_id
-            UNION ALL
-            SELECT 'UPLOAD',u.id,u.title,u.artist,NULL,'PRIVATE',1,u.uploaded_at,NULL FROM ops_uploaded_track u
-            """.formatted(textProjection("'WORK'"),textProjection("w.id"),textProjection("w.title"),
-                textProjection("COALESCE(p.stage_name,'')"),textProjection("w.owner_id"),
-                textProjection("CASE WHEN w.deleted_at IS NOT NULL THEN 'DELETED' WHEN EXISTS(SELECT 1 FROM artist_song_release r WHERE r.work_id=w.id AND r.show_on_profile=TRUE) THEN 'PUBLIC' ELSE 'PRIVATE' END")));
+        var union=new StringBuilder(workProjection());
+        union.append(" UNION ALL SELECT 'UPLOAD',u.id,u.title,u.artist,NULL,'PRIVATE',1,u.uploaded_at,NULL,NULL,FALSE,u.id,u.title FROM ops_uploaded_track u");
         for(var sample:OperationsCatalog.metricSamples()) {
-            union.append(" UNION ALL SELECT 'SAMPLE',?,?,?,NULL,'PUBLIC',1,?,NULL");
-            args.add(sample.ref().id());args.add(sample.title());args.add(sample.artist());args.add(Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
+            union.append(" UNION ALL SELECT 'SAMPLE',?,?,?,NULL,'PUBLIC',1,?,NULL,NULL,FALSE,NULL,?");
+            Collections.addAll(args,sample.ref().id(),sample.title(),sample.artist(),Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")),sample.title());
         }
-        var sql=new StringBuilder("SELECT * FROM ("+union+") songs WHERE 1=1");
+        var sql=new StringBuilder("SELECT * FROM ("+union+") songs WHERE ");
+        sql.append(status.equals("DELETED")?"song_status='DELETED'":"song_status<>'DELETED' AND recordings>0");
         if(!query.isBlank()) {
-            var q="%"+query.strip().toLowerCase(Locale.ROOT).replace("!","!!").replace("%","!%").replace("_","!_")+"%";
-            sql.append(" AND (LOWER(title) LIKE ? ESCAPE '!' OR LOWER(artist) LIKE ? ESCAPE '!' OR LOWER(id) LIKE ? ESCAPE '!' OR LOWER(owner_id) LIKE ? ESCAPE '!')");
-            Collections.addAll(args,q,q,q,q);
+            var q=pattern(query);
+            sql.append(" AND (LOWER(songs.title) LIKE ? ESCAPE '!' OR LOWER(songs.raw_title) LIKE ? ESCAPE '!' OR LOWER(songs.id) LIKE ? ESCAPE '!' OR "+ownerSearch()
+                + " OR (songs.source='WORK' AND (EXISTS(SELECT 1 FROM media_asset m LEFT JOIN generation_task g ON g.id=m.generation_task_id AND g.work_id=m.work_id LEFT JOIN lyric_revision l ON l.id=g.revision_id AND l.work_id=m.work_id"
+                + " WHERE m.work_id=songs.id AND "+audioWhere("m")+" AND (LOWER(m.finalized_title) LIKE ? ESCAPE '!' OR LOWER(g.title) LIKE ? ESCAPE '!' OR LOWER(l.title) LIKE ? ESCAPE '!' OR LOWER(m.id) LIKE ? ESCAPE '!'))"
+                + " OR EXISTS(SELECT 1 FROM artist_song_release r WHERE r.work_id=songs.id AND (LOWER(r.id) LIKE ? ESCAPE '!' OR LOWER(r.title) LIKE ? ESCAPE '!')))))");
+            patterns(args,q,18);
         }
+        if(!user.isBlank()) {sql.append(" AND songs.source='WORK' AND "+ownerSearch());patterns(args,pattern(user),9);}
         if(!source.isBlank()){sql.append(" AND source=?");args.add(source);}
         if(!status.isBlank()){sql.append(" AND song_status=?");args.add(status);}
         if(after!=null){sql.append(" AND created_at>=?");args.add(Timestamp.from(after));}
         if(before!=null){sql.append(" AND created_at<?");args.add(Timestamp.from(before));}
         sql.append(" ORDER BY created_at DESC,source,id LIMIT ? OFFSET ?");args.add(31);args.add(page*30);
-        var rows=db.query(sql.toString(),(r,n)->{
-            var s=Source.valueOf(r.getString("source"));var id=r.getString("id");
-            return new Song(s,id,title(r.getString("title")),r.getString("artist"),r.getString("owner_id"),r.getString("song_status"),r.getLong("recordings"),r.getTimestamp("created_at").toInstant(),base(s,id)+"/cover",r.getObject("duration_s",Double.class));
-        },args.toArray());
+        var rows=db.query(sql.toString(),this::songRow,args.toArray());
         return new Page(rows.stream().limit(30).toList(),rows.size()>30);
     }
     Song song(Source source,String id) {
         validateId(id);
         if(source==Source.SAMPLE) {
             var t=sample(id);
-            return new Song(source,id,t.title(),t.artist(),null,"PUBLIC",1,null,base(source,id)+"/cover",null);
+            return new Song(source,id,t.title(),t.artist(),null,"PUBLIC",1,null,base(source,id)+"/cover",null,null,false,id);
         }
-        if(source==Source.UPLOAD)return db.query("SELECT title,artist,uploaded_at FROM ops_uploaded_track WHERE id=?",(r,n)->new Song(source,id,r.getString(1),r.getString(2),null,"PRIVATE",1,r.getTimestamp(3).toInstant(),base(source,id)+"/cover",null),id).stream().findFirst().orElseThrow(SongManagementCatalog::missing);
-        return db.query("""
-            SELECT w.*,COALESCE(p.stage_name,'') artist,
-              (SELECT COUNT(*) FROM media_asset m WHERE m.work_id=w.id) recordings,
-              (SELECT MAX(m.duration_s) FROM media_asset m WHERE m.work_id=w.id) duration_s,
-              (SELECT COUNT(*) FROM artist_song_release s WHERE s.work_id=w.id AND s.show_on_profile=TRUE) published
-            FROM music_work w LEFT JOIN artist_profile p ON p.creator_id=w.owner_id WHERE w.id=?
-            """,(r,n)->new Song(source,id,title(r.getString("title")),r.getString("artist"),r.getString("owner_id"),r.getTimestamp("deleted_at")!=null?"DELETED":r.getLong("published")>0?"PUBLIC":"PRIVATE",r.getLong("recordings"),r.getTimestamp("created_at").toInstant(),base(source,id)+"/cover",r.getObject("duration_s",Double.class)),id).stream().findFirst().orElseThrow(SongManagementCatalog::missing);
+        if(source==Source.UPLOAD)return db.query("SELECT title,artist,uploaded_at FROM ops_uploaded_track WHERE id=?",(r,n)->new Song(source,id,title(r.getString(1)),r.getString(2),null,"PRIVATE",1,r.getTimestamp(3).toInstant(),base(source,id)+"/cover",null,null,false,id),id).stream().findFirst().orElseThrow(SongManagementCatalog::missing);
+        return db.query(workProjection()+" WHERE w.id=?",this::songRow,id).stream().findFirst().orElseThrow(SongManagementCatalog::missing);
     }
     Detail detail(Source source,String id) {
         var song=song(source,id);
         var recordings=new ArrayList<Recording>();
         if(source==Source.WORK) {
-            if(!song.status().equals("DELETED"))for(var asset:media.list(song.ownerId(),id)) {
-                var resource=resource(source,id,asset.id());
-                var duration=db.queryForList("SELECT duration_s FROM media_asset WHERE id=?",Double.class,asset.id()).stream().filter(Objects::nonNull).findFirst().orElse(null);
-                recordings.add(recording(resource,asset.versionNumber(),asset.origin(),duration,asset.createdAt()));
+            if(!song.status().equals("DELETED")) {
+                var visible=new HashSet<>(db.queryForList("SELECT m.id FROM media_asset m WHERE m.work_id=? AND "+audioWhere("m"),String.class,id));
+                var assets=new ArrayList<>(media.list(song.ownerId(),id));
+                assets.sort(Comparator.comparing(asset -> !asset.id().equals(song.selectedRecordingId())));
+                for(var asset:assets) {
+                    if(!visible.contains(asset.id()))continue;
+                    var resource=resource(source,id,asset.id());
+                    var duration=db.queryForList("SELECT duration_s FROM media_asset WHERE id=?",Double.class,asset.id()).stream().filter(Objects::nonNull).findFirst().orElse(null);
+                    recordings.add(recording(resource,asset.versionNumber(),asset.origin(),duration,asset.createdAt()));
+                }
             }
         } else recordings.add(recording(resource(source,id,id),null,source.name(),null,song.createdAt()));
         var distribution=new ArrayList<Map<String,Object>>();
@@ -149,8 +200,9 @@ final class SongManagementCatalog {
         if(summary.status().equals("DELETED"))throw new ResponseStatusException(HttpStatus.GONE,"歌曲已删除，仅保留管理记录");
         if(source==Source.WORK) {
             var asset=media.get(summary.ownerId(),song,recording);
+            String recordingTitle=db.queryForList("SELECT "+RECORDING_TITLE+" FROM music_work w JOIN media_asset a ON a.work_id=w.id LEFT JOIN generation_task g ON g.id=a.generation_task_id AND g.work_id=w.id WHERE w.id=? AND a.id=? AND "+audioWhere("a"),String.class,song,recording).stream().map(SongManagementCatalog::title).findFirst().orElseThrow(SongManagementCatalog::missing);
             String lyrics=timelines.source(song,recording).map(PlaybackLyricsRepository.Source::lyrics).orElseGet(()->currentLyrics(song));
-            return new Resource(source,song,recording,fingerprint(asset.sha256()),title(asset.finalizedTitle()==null?summary.title():asset.finalizedTitle()),media.locate(summary.ownerId(),song,recording).storageKey(),asset.contentType(),asset.byteSize(),summary.ownerId(),lyrics);
+            return new Resource(source,song,recording,fingerprint(asset.sha256()),recordingTitle,media.locate(summary.ownerId(),song,recording).storageKey(),asset.contentType(),asset.byteSize(),summary.ownerId(),lyrics);
         }
         if(!song.equals(recording))throw missing();
         if(source==Source.UPLOAD)return db.query("SELECT storage_key,lyrics,media_revision FROM ops_uploaded_track WHERE id=?",(r,n)->new Resource(source,song,recording,fingerprint(r.getString(1)),summary.title(),r.getString(1),r.getString(1).endsWith(".wav")?"audio/wav":"audio/mpeg",-1,null,r.getString(2)),song).stream().findFirst().orElseThrow(SongManagementCatalog::missing);

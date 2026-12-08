@@ -49,7 +49,7 @@ export function editorialPublicationReporter(surface: 'home' | 'discover' | 'sum
   const send = (payload: object) => channel.send('qingfeng-editorial-verification', payload)
   return async () => {
     try {
-      if (audience === 'invited') {
+      if (audience === 'invited' && channel.key !== 'discover.carousel') {
         const status = await readInviteStatus()
         if (!status.enabled) {
           send({ status: 'unavailable' })
@@ -60,7 +60,7 @@ export function editorialPublicationReporter(surface: 'home' | 'discover' | 'sum
           return
         }
       }
-      const slot = (await requestEditorialPage(surface, audience === 'guest'))[channel.key]
+      const slot = (await requestEditorialPage(surface, audience === 'guest' || channel.key === 'discover.carousel'))[channel.key]
       if (!slot) {
         send({ status: 'fallback' })
       } else if (Number.isSafeInteger(slot.version) && typeof slot.enabled === 'boolean' && Array.isArray(slot.tracks)) {

@@ -29,6 +29,11 @@ async function openMenu() {
   return wrapper
 }
 
+it('places credit history immediately after orders in the account menu',async()=>{
+ const menu=await openMenu();const links=menu.findAll('nav a').map(link=>link.attributes('href'))
+ expect(links[links.indexOf('/account/orders')+1]).toBe('/account/credits')
+})
+
 describe('account menu logout interactions', () => {
   it.each(['mouse', 'touch'])('keeps logout clickable when a %s press blurs a link without focusing a button', async pointerType => {
     logout.mockRejectedValueOnce(new Error('offline'))

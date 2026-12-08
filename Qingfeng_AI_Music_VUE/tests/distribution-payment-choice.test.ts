@@ -14,7 +14,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../src/shared/http/api-client', async original => ({
   ...await original<typeof import('../src/shared/http/api-client')>(), ensureCreator: vi.fn(), requestJson: mocks.request,
 }))
-vi.mock('../src/shared/http/image-reviews', () => ({ getImageReviews: async () => [], imageReviewStatus: () => undefined }))
+vi.mock('../src/shared/http/image-reviews', async original => ({
+  ...await original<typeof import('../src/shared/http/image-reviews')>(),
+  getImageReviews: async () => [], readImageReviews: async () => [], imageReviewStatus: () => undefined,
+}))
 vi.mock('../src/modules/identity/model/order-history', () => ({ trustedCheckoutUrl: mocks.trust }))
 vi.mock('qrcode', () => ({ default: { toDataURL: mocks.encode } }))
 const route = reactive({ name: 'distribution-apply', params: {} as Record<string, string>, query: {} as Record<string, string> })

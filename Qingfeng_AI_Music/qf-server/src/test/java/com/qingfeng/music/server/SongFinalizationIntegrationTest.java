@@ -111,11 +111,23 @@ class SongFinalizationIntegrationTest {
         assertEquals("The tide",value(post(session.token(),finalize,finish),"finalizedTitle"));
         assertEquals(409,post(session.token(),finalize,Map.of("version",1,"workVersion",work.version(),"title","Changed")).statusCode());
         assertNull(artists.selection(owner,work.id()).song());
+        String rename = root+"/audio/"+asset+"/title";
+        var renameRequest = Map.of("workVersion",work.version(),"previousTitle","The tide","title","Evening tide");
+        assertEquals(404, send(identity.create().token(),"PUT",rename,renameRequest).statusCode());
+        var renamed = send(session.token(),"PUT",rename,renameRequest);
+        assertEquals(200,renamed.statusCode(),renamed.body());
+        assertEquals("Evening tide",json.readTree(renamed.body()).path("asset").path("finalizedTitle").asText());
+        assertEquals("Evening tide",library.list(owner,0).stream().filter(item->item.work().id().equals(work.id())).findFirst().orElseThrow().finalizedTitle());
+        assertEquals(409,send(session.token(),"PUT",rename,renameRequest).statusCode());
+        assertEquals(200,send(session.token(),"PUT",rename,Map.of("workVersion",work.version(),"previousTitle","Evening tide","title","The tide")).statusCode());
         String token=value(post(session.token(),root+"/shares",share),"token");
         var released=send(session.token(),"PUT",publishPath,Map.of("assetId",asset,"title","Another name","stageName","Test artist"));
         assertEquals(200,released.statusCode(),released.body());
         assertEquals(asset,artists.selection(owner,work.id()).song().assetId());
         assertEquals("The tide",artists.selection(owner,work.id()).song().title());
+        var locked = send(session.token(),"PUT",rename,renameRequest);
+        assertEquals(409,locked.statusCode(),locked.body());
+        assertTrue(locked.body().contains("SONG_TITLE_LOCKED"));
         assertEquals("The tide",distribution.songs(owner,work.id(),0).recordings().get(0).title());
         assertFalse(value(post(session.token(),"/api/app/distribution/orders",order),"id").isBlank());
 
@@ -131,6 +143,16 @@ class SongFinalizationIntegrationTest {
         assertEquals(first.id(),media.generatedRevision(owner,work.id(),asset).orElseThrow());
         assertEquals("[Verse]\nThe first tide",sharing.get(token).lyrics());
         assertEquals("The tide",sharing.get(token).title());
+        var pendingWork=works.create(owner,new WorkApi.Draft("","","Another photo","","民谣","照片创作"));
+        var pendingLyrics=lyrics.save(owner,pendingWork.id(),0,"海风的信","[Verse]\n海风吹过");
+        lyrics.confirm(owner,pendingWork.id(),pendingLyrics.id());
+        var pendingTask=generation.submit(owner,pendingWork.id(),pendingLyrics.id(),UUID.randomUUID().toString());
+        String pendingAsset=archive(pendingTask);
+        var draftRename=send(session.token(),"PUT","/api/app/works/"+pendingWork.id()+"/audio/"+pendingAsset+"/title",
+            Map.of("workVersion",0,"title","海风寄来的信"));
+        assertEquals(200,draftRename.statusCode(),draftRename.body());
+        assertEquals("海风寄来的信",works.get(owner,pendingWork.id()).title());
+        assertTrue(media.get(owner,pendingWork.id(),pendingAsset).awaitingFinalization());
         try (var stream=sharing.audio(token).source().open()) {
             assertArrayEquals(new GiftWorkflowIntegrationTest().wav(),stream.readAllBytes());
         }
@@ -145,6 +167,14 @@ class SongFinalizationIntegrationTest {
         assertTrue(published.path("publication").path("song").path("onDiscover").asBoolean());
         assertTrue(published.path("intent").isNull());
         assertEquals("[Verse]\nThe first tide", sharing.get(token).lyrics());
+        artists.makePrivate(owner,work.id());
+        var privateRename=send(session.token(),"PUT",root+"/audio/"+second+"/title",Map.of(
+            "workVersion",work.version(),"previousTitle","The tide","title","A new tide"));
+        assertEquals(409,privateRename.statusCode(),privateRename.body());
+        assertTrue(privateRename.body().contains("SONG_TITLE_LOCKED"));
+        assertEquals("The tide",media.get(owner,work.id(),second).finalizedTitle());
+        assertEquals("The tide",media.get(owner,work.id(),asset).finalizedTitle());
+        assertEquals("The tide",sharing.get(token).title());
     }
 
     private String archive(GenerationApi.Task task) throws Exception {

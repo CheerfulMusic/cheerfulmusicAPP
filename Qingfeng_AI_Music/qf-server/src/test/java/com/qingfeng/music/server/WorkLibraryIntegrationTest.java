@@ -68,17 +68,19 @@ class WorkLibraryIntegrationTest {
         jdbc.update("UPDATE media_asset SET generation_task_id=? WHERE id=?",task.id(),asset.id());assertEquals("生成的歌曲名",library.list(owner,0).get(0).songTitle());
         jdbc.update("UPDATE generation_task SET status='SUBMISSION_UNKNOWN' WHERE id=?",task.id());assertEquals("CHECKING",library.list(owner,0).get(0).status());
     }
-    @Test void showsTheGeneratedTitleOfPhotoDraftsInMyMusic(){
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"照片创作","照片生成","照片写歌"})
+    void showsTheGeneratedTitleOfPhotoDraftsInMyMusic(String placeholder){
         String owner=identity.create().creatorId();
-        var draft=new WorkApi.Draft("","","","","自动推荐","照片创作");
+        var draft=new WorkApi.Draft("","","","","自动推荐",placeholder);
         var work=works.create(owner,draft);
-        assertEquals("照片创作",library.list(owner,0).get(0).songTitle());
+        assertEquals(placeholder,library.list(owner,0).get(0).songTitle());
 
         lyrics.save(owner,work.id(),work.version(),"潮声里的晚安","歌词");
         assertEquals("潮声里的晚安",library.list(owner,0).get(0).songTitle());
 
         works.update(owner,work.id(),work.version(),draft);
-        assertEquals("照片创作",library.list(owner,0).get(0).songTitle());
+        assertEquals(placeholder,library.list(owner,0).get(0).songTitle());
     }
     @Test void softDeleteHidesWorkAndPreservesRelatedRows(){
         String owner=identity.create().creatorId(),other=identity.create().creatorId();

@@ -5,12 +5,15 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
+import com.qingfeng.music.server.moderation.ImageModerationWorkflow;
+import com.qingfeng.music.server.moderation.TextReviewWorkflow;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -25,8 +28,14 @@ public class ArtistAlbumService {
     private record Assets(String release, String asset, long version) {}
     private final JdbcTemplate db;
     private final ArtistProfileService profiles;
+    private final ImageModerationWorkflow images;
+    private final TextReviewWorkflow texts;
+    private final TransactionTemplate transactions;
 
-    public ArtistAlbumService(JdbcTemplate db, ArtistProfileService profiles) { this.db=db; this.profiles=profiles; }
+    public ArtistAlbumService(JdbcTemplate db, ArtistProfileService profiles, ImageModerationWorkflow images,
+            TextReviewWorkflow texts, TransactionTemplate transactions) {
+        this.db=db; this.profiles=profiles; this.images=images; this.texts=texts; this.transactions=transactions;
+    }
 
     private static final String VISIBLE_RELEASES = """
         FROM artist_song_release r JOIN music_work w ON w.id=r.work_id AND w.owner_id=r.creator_id
@@ -73,7 +82,6 @@ public class ArtistAlbumService {
         },values);
     }
 
-    @Transactional
     public Album save(String owner, String album, Edit edit) {
         account(owner);
         String title=edit.title().strip(), description=edit.description().strip();
@@ -83,6 +91,12 @@ public class ArtistAlbumService {
                 || new HashSet<>(ids).size()!=ids.size() || (edit.cover()!=null && edit.removeCover()))
             throw bad("请检查专辑名称、封面和曲目。");
         byte[] cover=edit.cover()==null ? null : ArtistImage.jpeg(edit.cover(), ArtistImage.Kind.ALBUM);
+        var previous = db.query("SELECT title,description FROM listening_album WHERE id=? AND creator_id=?",
+                (row,n)->new String[]{row.getString(1),row.getString(2)}, album,owner).stream().findFirst().orElse(new String[]{"",""});
+        var titleCheck = texts.prepare(owner,album,0,TextReviewWorkflow.Kind.ALBUM_TITLE,previous[0],title);
+        var descriptionCheck = texts.prepare(owner,album,0,TextReviewWorkflow.Kind.ALBUM_DESCRIPTION,previous[1],description);
+        var imageCheck = images.prepareAlbumCover(cover);
+        return transactions.execute(transaction -> {
         lockOwner(owner);
         var versions=db.query("SELECT version FROM listening_album WHERE id=? AND creator_id=? FOR UPDATE",
                 (r,n)->r.getLong(1),album,owner);
@@ -100,18 +114,22 @@ public class ArtistAlbumService {
             if (!available.keySet().containsAll(ids)) throw bad("有曲目已下架或不属于你的主页，请重新选曲。");
             for (int i=0;i<ids.size();i++) if (available.get(ids.get(i)).version()!=edit.versions().get(i)) throw conflict();
         }
+        String acceptedTitle = texts.enabled() ? texts.accept(titleCheck,previous[0]) : title;
+        String acceptedDescription = texts.enabled() ? texts.accept(descriptionCheck,previous[1]) : description;
+        boolean publish = edit.published() && !acceptedTitle.isBlank();
         if (versions.isEmpty()) {
             try {
                 db.update("INSERT INTO listening_album(id,creator_id,title,description,published,version,updated_at) VALUES(?,?,?,?,?,1,CURRENT_TIMESTAMP)",
-                        album,owner,title,description,edit.published());
+                        album,owner,acceptedTitle,acceptedDescription,publish);
             } catch (org.springframework.dao.DuplicateKeyException collision) { throw conflict(); }
         } else {
             db.update("UPDATE listening_album SET title=?,description=?,published=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    title,description,edit.published(),album);
+                    acceptedTitle,acceptedDescription,publish,album);
             db.update("DELETE FROM listening_album_track WHERE album_id=?",album);
         }
-        if (cover!=null || edit.removeCover()) db.update("UPDATE listening_album SET cover_key=?,cover_jpeg=? WHERE id=?",
-                cover==null?null:UUID.randomUUID().toString(),cover,album);
+        byte[] approvedCover = images.acceptAlbumCover(owner,album,edit.version()+1,cover,imageCheck,edit.removeCover());
+        if (approvedCover!=null || edit.removeCover()) db.update("UPDATE listening_album SET cover_key=?,cover_jpeg=? WHERE id=?",
+                approvedCover==null?null:UUID.randomUUID().toString(),approvedCover,album);
         int position=1;
         for (String id:ids) {
             var track=available.get(id);
@@ -119,15 +137,19 @@ public class ArtistAlbumService {
                     album,track.release(),track.asset(),position++);
         }
         return list("b.id=? AND b.creator_id=?",album,owner).get(0);
+        });
     }
 
     @Transactional
     public void delete(String owner, String album, long version) {
         account(owner);
         lockOwner(owner);
-        var found=db.query("SELECT version FROM listening_album WHERE id=? AND creator_id=?",
+        var found=db.query("SELECT version FROM listening_album WHERE id=? AND creator_id=? FOR UPDATE",
                 (r,n)->r.getLong(1),album,owner).stream().findFirst().orElseThrow(ArtistAlbumService::missing);
         if (found!=version) throw conflict();
+        // Keep audit history, but a deleted album can never receive a late human or cloud approval.
+        if (texts.enabled()) db.update("UPDATE text_moderation SET status='SUPERSEDED' WHERE creator_id=? AND target_id=? AND status IN ('PENDING','PROCESSING')",owner,album);
+        images.acceptAlbumCover(owner,album,version,null,null,true);
         db.update("DELETE FROM listening_album WHERE id=? AND creator_id=?",album,owner);
     }
     public byte[] ownerCover(String owner, String album, String key) {

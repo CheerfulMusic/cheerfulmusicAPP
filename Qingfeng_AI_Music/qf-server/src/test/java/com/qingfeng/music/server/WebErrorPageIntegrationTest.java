@@ -126,7 +126,7 @@ class WebErrorPageIntegrationTest {
     }
 
     @Test void privateAppEntryUrlsKeepTheirSpaAndExcludeItFromSearch() throws Exception {
-        for (String path : List.of("/account", "/account/orders", "/works", "/works/example", "/profile",
+        for (String path : List.of("/account", "/account/orders", "/account/credits", "/works", "/works/example", "/profile",
                 "/recharge", "/analytics", "/create", "/create/photo", "/agent", "/index.html",
                 "/distribution", "/distribution/mine", "/distribution/orders/example", "/distribution/orders/example/apply")) {
             var response = get(path, "text/html");

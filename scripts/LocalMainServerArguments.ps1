@@ -19,6 +19,8 @@ function Get-LocalMainServerArguments([string]$runtimeJar, [string]$privateUri, 
         '--spring.flyway.enabled=false', '--spring.sql.init.mode=never'
         '--qingfeng.quick.scheduler-enabled=false', '--qingfeng.quick.accept-enabled=false'
         '--qingfeng.lyrics.preparation.enabled=false', '--qingfeng.lyrics.preparation.scheduler-enabled=false'
+        '--qingfeng.image-review.worker-enabled=false'
+        '--qingfeng.text-review.worker-enabled=false'
         '--qingfeng.generation.scheduler-enabled=false', '--qingfeng.generation.vocal-adjustment-worker-enabled=false'
         '--qingfeng.cover.ai.scheduler-enabled=false', '--qingfeng.avatar.ai.scheduler-enabled=false'
         '--qingfeng.video.enabled=false', '--qingfeng.events.dispatcher-enabled=false'

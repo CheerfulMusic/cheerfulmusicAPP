@@ -40,12 +40,13 @@ public class MediaController {
   return publications.finalizePrivately(creator.id(),work,asset,request.version(),request.workVersion(),request.title());
  }
  public record DeletedVersion(boolean deleted,String assetId){}
- public record RenameRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=100) String expectedTitle,
+ public record TitleRequest(@jakarta.validation.constraints.PositiveOrZero long workVersion,
+     @jakarta.validation.constraints.Size(max=100) String previousTitle,
      @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=100) String title){}
  @PutMapping("/{asset}/title")
- public MediaApi.Asset rename(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
-     @PathVariable String asset,@jakarta.validation.Valid @RequestBody RenameRequest request){
-  return publications.rename(creator.id(),work,asset,request.expectedTitle(),request.title());
+ public FinalizedSongPublication.Renamed renameTitle(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
+     @PathVariable String asset,@jakarta.validation.Valid @RequestBody TitleRequest request){
+  return publications.renameTitle(creator.id(),work,asset,request.workVersion(),request.previousTitle(),request.title());
  }
  @DeleteMapping("/{asset}") public DeletedVersion delete(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){media.deleteVersion(creator.id(),work,asset);return new DeletedVersion(true,asset);}
  @GetMapping("/selection") public MediaApi.Selection selection(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return media.selection(creator.id(),work);}

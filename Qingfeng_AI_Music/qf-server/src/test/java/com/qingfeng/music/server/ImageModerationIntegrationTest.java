@@ -42,7 +42,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ActiveProfiles("test")
-@Sql(scripts = "/db/migration/V61__image_moderation.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
+@Sql(scripts = {"/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql"}, executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:image_moderation;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
         "qingfeng.image-review.enabled=true",
@@ -63,6 +63,167 @@ class ImageModerationIntegrationTest {
 
     @BeforeEach void approveUnlessOverridden() {
         when(gateway.check(any(), any(byte[].class), anyString())).thenReturn(result(Status.APPROVED));
+        jdbc.update("UPDATE image_moderation SET next_attempt_at=? WHERE status='PROCESSING' AND kind<>'DISTRIBUTION_COVER'",
+                java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(86400)));
+    }
+
+    @Test void rejectionExplainsTheCategoryAndOwnerCanAppealTheSavedPrivateCandidateOnlyOnce() throws Exception {
+        var track = track();
+        String old = images.uploadSongCover(track.owner(), track.work(), picture(Color.BLUE)).id();
+        covers.select(track.owner(), track.work(), old, 0);
+        when(gateway.check(eq(Kind.SONG_COVER), any(), anyString())).thenReturn(new Result(Status.REJECTED,"request-safe","politics"));
+        assertCode("IMAGE_REVIEW_REJECTED", () -> images.uploadSongCover(track.owner(), track.work(), picture(Color.RED)));
+        var review = images.status(track.owner(), track.work()).get(0);
+        assertEquals("POLITICS", review.reasonCode());
+        assertTrue(review.message().contains("政治敏感"));
+        assertTrue(review.canAppeal());
+        assertEquals(old, covers.state(track.owner(), track.work()).currentCoverId());
+        assertCode("IMAGE_REVIEW_NOT_FOUND", () -> images.appeal(identity.create().creatorId(), review.id()));
+        assertEquals(Status.PENDING, images.appeal(track.owner(),review.id()).status());
+        assertFalse(images.appeal(track.owner(),review.id()).canAppeal());
+        assertArrayEquals(images.preview(review.id()).bytes(), images.preview(review.id()).bytes());
+        images.decide(review.id(), true, "operator", "已结合歌曲背景复核，可以使用。");
+        var approved = images.status(track.owner(), track.work()).get(0);
+        assertEquals(Status.APPROVED, approved.status());
+        assertEquals("已结合歌曲背景复核，可以使用。", approved.reviewNote());
+        assertNotEquals(old, covers.state(track.owner(),track.work()).currentCoverId());
+        verify(gateway, times(2)).check(eq(Kind.SONG_COVER), any(), anyString());
+    }
+
+    @Test void serviceFailureIsDurableRetryReusesCandidateAndSuccessAppliesItWithoutAnotherUpload() throws Exception {
+        var track = track();
+        when(gateway.check(eq(Kind.SONG_COVER), any(), anyString())).thenReturn(new Result(Status.PROCESSING,null,"temporary","UPLOAD_TIMEOUT",true));
+        assertCode("IMAGE_REVIEW_PROCESSING", () -> images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var review = images.status(track.owner(),track.work()).get(0);
+        assertTrue(review.canRetry());
+        assertEquals("SERVICE_UNAVAILABLE",review.reasonCode());
+        assertTrue(covers.state(track.owner(),track.work()).assets().isEmpty());
+        images.retry(track.owner(),review.id()); images.retry(track.owner(),review.id());
+        when(gateway.check(eq(Kind.SONG_COVER), any(), anyString())).thenReturn(result(Status.APPROVED));
+        images.processOnce(); images.processOnce();
+        assertEquals(Status.APPROVED,images.status(track.owner(),track.work()).get(0).status());
+        assertEquals(1,covers.state(track.owner(),track.work()).assets().size());
+        assertNotNull(covers.state(track.owner(),track.work()).currentCoverId());
+        verify(gateway,times(2)).check(eq(Kind.SONG_COVER),any(),anyString());
+    }
+
+    @Test void automaticRetriesAreBoundedAndThenStaffCanTakeOverWithTheOriginalImage() throws Exception {
+        var track = track();
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.PROCESSING,null,"temporary","PROVIDER_500",true));
+        assertCode("IMAGE_REVIEW_PROCESSING",()->images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var review=images.status(track.owner(),track.work()).get(0);
+        for(int i=0;i<2;i++) { due(review.id()); images.processOnce(); }
+        var pending=images.status(track.owner(),track.work()).get(0);
+        assertEquals(Status.PENDING,pending.status());
+        assertTrue(pending.message().contains("已转人工复核"));
+        assertFalse(pending.canRetry());
+        assertNotNull(images.preview(review.id()).bytes());
+        images.retry(track.owner(),review.id()); images.processOnce();
+        verify(gateway,times(3)).check(eq(Kind.SONG_COVER),any(),anyString());
+        images.decide(review.id(),false,"operator","图片内容不适合公开展示，请更换封面。");
+        assertTrue(images.status(track.owner(),track.work()).get(0).reviewNote().contains("请更换封面"));
+        assertFalse(images.status(track.owner(),track.work()).get(0).canAppeal());
+    }
+
+    @Test void permissionsAndConfigurationFailureGoesStraightToHumanReviewInsteadOfRepeatedRequests() throws Exception {
+        var track=track();
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.PROCESSING,null,"temporary","PROVIDER_408",false));
+        assertCode("IMAGE_REVIEW_PENDING",()->images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var pending=images.status(track.owner(),track.work()).get(0);
+        assertEquals(Status.PENDING,pending.status());
+        assertFalse(pending.canRetry());
+        assertTrue(pending.message().contains("已转人工复核"));
+        images.processOnce();
+        verify(gateway,times(1)).check(eq(Kind.SONG_COVER),any(),anyString());
+    }
+
+    @Test void generatedCoverCannotBeSelectedUntilReviewedAndAiOutputNeverAppliesItself() throws Exception {
+        var track=track();
+        var service=(com.qingfeng.music.cover.application.CoverService)covers;
+        var generated=service.saveGenerated(track.owner(),track.work(),UUID.randomUUID().toString(),new ByteArrayInputStream(picture(Color.BLUE).getBytes()));
+        jdbc.update("UPDATE cover_asset SET origin='AI' WHERE id=?",generated.id());
+        assertNull(covers.state(track.owner(),track.work()).currentCoverId());
+        assertCode("IMAGE_REVIEW_PENDING",()->covers.select(track.owner(),track.work(),generated.id(),0));
+        assertCode("IMAGE_REVIEW_PENDING",()->((com.qingfeng.music.cover.api.SharedCoverAccess)covers).content(track.work(),generated.id()));
+        assertCode("IMAGE_REVIEW_PENDING",()->((com.qingfeng.music.cover.api.SharedCoverAccess)covers).ref(track.work(),generated.id()));
+        assertNotNull(covers.open(track.owner(),track.work(),generated.id()).source());
+        images.processOnce();
+        assertEquals(Status.APPROVED,images.status(track.owner(),track.work()).get(0).status());
+        assertNull(covers.state(track.owner(),track.work()).currentCoverId());
+        covers.select(track.owner(),track.work(),generated.id(),0);
+        assertEquals(generated.id(),covers.state(track.owner(),track.work()).currentCoverId());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM image_moderation WHERE source_cover_id=?",Integer.class,generated.id()));
+    }
+
+    @Test void rejectedGeneratedCoverStillCannotBeSelectedAndHumanApprovalKeepsUserChoice() throws Exception {
+        var track=track();
+        var service=(com.qingfeng.music.cover.application.CoverService)covers;
+        var generated=service.saveGenerated(track.owner(),track.work(),UUID.randomUUID().toString(),new ByteArrayInputStream(picture(Color.BLUE).getBytes()));
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.REJECTED,"request","politics"));
+        images.processOnce();
+        assertCode("IMAGE_REVIEW_REJECTED",()->covers.select(track.owner(),track.work(),generated.id(),0));
+        var review=images.status(track.owner(),track.work()).get(0);
+        images.appeal(track.owner(),review.id()); images.decide(review.id(),true,"operator","允许使用。");
+        assertNull(covers.state(track.owner(),track.work()).currentCoverId());
+        covers.select(track.owner(),track.work(),generated.id(),0);
+        assertEquals(1,covers.state(track.owner(),track.work()).assets().size());
+    }
+
+    @Test void expiredPrivatePictureDoesNotEraseHistoryOrThePreviouslyApprovedCover() throws Exception {
+        var track=track();
+        var original=images.uploadSongCover(track.owner(),track.work(),picture(Color.BLUE));
+        covers.select(track.owner(),track.work(),original.id(),0);
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.REJECTED,"request","politics"));
+        assertCode("IMAGE_REVIEW_REJECTED",()->images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var review=images.status(track.owner(),track.work()).get(0);
+        jdbc.update("UPDATE image_moderation SET retained_until=? WHERE id=?",java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(1)),review.id());
+        images.expireCandidates();
+        assertFalse(images.status(track.owner(),track.work()).get(0).canAppeal());
+        assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM image_moderation WHERE id=?",Integer.class,review.id()));
+        assertEquals(original.id(),covers.state(track.owner(),track.work()).currentCoverId());
+    }
+
+    @Test void legacyGeneratedCoverAlreadySelectedKeepsItsPublicAndSharedMediaWithoutRechecking() throws Exception {
+        var track=track();
+        var existing=images.uploadSongCover(track.owner(),track.work(),picture(Color.BLUE));
+        covers.select(track.owner(),track.work(),existing.id(),0);
+        jdbc.update("UPDATE cover_asset SET origin='AUTO' WHERE id=?",existing.id());
+        jdbc.update("DELETE FROM image_moderation WHERE target_id=?",track.work());
+        assertNotNull(((com.qingfeng.music.cover.api.SharedCoverAccess)covers).content(track.work(),existing.id()));
+        assertNotNull(((com.qingfeng.music.cover.api.SharedCoverAccess)covers).ref(track.work(),existing.id()));
+        assertEquals(0,jdbc.queryForObject("SELECT COUNT(*) FROM image_moderation WHERE target_id=?",Integer.class,track.work()));
+    }
+
+    @Test void manualRetryStaysVisibleAlongsideNewGeneratedCandidatesAndStopsAfterRetentionExpires() throws Exception {
+        var track=track();
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.PROCESSING,null,"temporary","PROVIDER_500",true));
+        assertCode("IMAGE_REVIEW_PROCESSING",()->images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var review=images.status(track.owner(),track.work()).get(0);
+        var service=(com.qingfeng.music.cover.application.CoverService)covers;
+        service.saveGenerated(track.owner(),track.work(),UUID.randomUUID().toString(),new ByteArrayInputStream(picture(Color.BLUE).getBytes()));
+        assertEquals(review.id(),images.status(track.owner(),track.work()).get(0).id());
+        jdbc.update("UPDATE image_moderation SET retained_until=? WHERE id=?",java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(1)),review.id());
+        images.expireCandidates();
+        var expired=images.status(track.owner(),track.work()).get(0);
+        assertFalse(expired.canRetry());
+        assertTrue(expired.message().contains("保留期已结束"));
+    }
+
+    private void due(String id) { jdbc.update("UPDATE image_moderation SET next_attempt_at=TIMESTAMP '2000-01-01 00:00:00' WHERE id=?",id); }
+
+    @Test void aLostLeaseCannotInstallAnApprovedImageEvenWhenItsProviderReturnsSuccess() throws Exception {
+        var track=track();
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenReturn(new Result(Status.PROCESSING,null,"temporary","TIMEOUT",true));
+        assertCode("IMAGE_REVIEW_PROCESSING",()->images.uploadSongCover(track.owner(),track.work(),picture(Color.RED)));
+        var review=images.status(track.owner(),track.work()).get(0); images.retry(track.owner(),review.id());
+        when(gateway.check(eq(Kind.SONG_COVER),any(),anyString())).thenAnswer(call->{
+            jdbc.update("UPDATE image_moderation SET lease_token='second-node' WHERE id=?",review.id());
+            return result(Status.APPROVED);
+        });
+        images.processOnce();
+        assertEquals(Status.PROCESSING,images.status(track.owner(),track.work()).get(0).status());
+        assertNull(covers.state(track.owner(),track.work()).currentCoverId());
+        assertTrue(covers.state(track.owner(),track.work()).assets().isEmpty());
     }
 
     @Test void publishedProfileKeepsOldImagesAndAppliesOnlyTheApprovedReplacement() throws Exception {
@@ -104,7 +265,8 @@ class ImageModerationIntegrationTest {
         when(gateway.check(eq(Kind.PROFILE_COVER), any(), anyString())).thenThrow(
                 new DomainException("IMAGE_REVIEW_UNAVAILABLE", "provider unavailable"));
         var replacement = picture(Color.RED);
-        assertCode("IMAGE_REVIEW_UNAVAILABLE", () -> images.saveProfile(owner, "艺人", "", null, false, replacement, false, null));
+        images.saveProfile(owner, "艺人", "", null, false, replacement, false, null);
+        assertEquals(Status.PROCESSING, status(owner, owner, Kind.PROFILE_COVER));
         assertEquals(original.coverKey(), profiles.mine(owner).coverKey());
     }
 

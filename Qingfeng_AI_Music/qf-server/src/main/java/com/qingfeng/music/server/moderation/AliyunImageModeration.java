@@ -77,7 +77,7 @@ final class AliyunImageModeration implements ImageModerationGateway {
     public Result check(Kind kind, byte[] image, String mediaType) {
         if (client == null) {
             LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation unavailable stage=configuration");
-            throw unavailable();
+            return failed("CONFIGURATION", false);
         }
         long started = System.nanoTime();
         String stage = "upload-token";
@@ -122,7 +122,8 @@ final class AliyunImageModeration implements ImageModerationGateway {
             LoggerFactory.getLogger(getClass()).warn(
                     "Alibaba image moderation unavailable stage={} elapsedMs={} error={} code={}",
                     stage, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), error.getClass().getSimpleName(), providerCode(error));
-            throw unavailable();
+            String code = error instanceof Failure known ? known.code : providerCode(error);
+            return failed(code, !(error instanceof Failure known) || known.retryable);
         }
     }
 
@@ -137,6 +138,7 @@ final class AliyunImageModeration implements ImageModerationGateway {
                 || !Objects.equals(response.getBody().getCode(), 200) || response.getBody().getData() == null) {
             LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation response stage=moderation httpStatus={} providerCode={}",
                     response.getStatusCode(), response.getBody() == null ? null : response.getBody().getCode());
+            throw failure(response.getBody() == null ? null : response.getBody().getCode());
         }
         return result(response, enhanced);
     }
@@ -153,7 +155,7 @@ final class AliyunImageModeration implements ImageModerationGateway {
                     || response.getBody().getData() == null || response.getBody().getData().getExpiration() == null) {
                 LoggerFactory.getLogger(getClass()).warn("Alibaba image moderation response stage=upload-token httpStatus={} providerCode={}",
                         response.getStatusCode(), response.getBody() == null ? null : response.getBody().getCode());
-                throw unavailable();
+                throw failure(response.getBody() == null ? null : response.getBody().getCode());
             }
             uploadToken = response.getBody().getData();
             return uploadToken;
@@ -227,5 +229,22 @@ final class AliyunImageModeration implements ImageModerationGateway {
 
     private static DomainException unavailable() {
         return new DomainException("IMAGE_REVIEW_UNAVAILABLE", "图片审核暂不可用，请稍后重试。");
+    }
+
+    private static Result failed(String code, boolean retryable) {
+        String safe = code != null && code.matches("[A-Za-z0-9_.-]{1,80}") ? code : "UNAVAILABLE";
+        boolean permanent = safe.matches("(?i).*(AccessDenied|InvalidAccessKey|SignatureDoesNotMatch|Forbidden|InvalidSecurityToken).*");
+        return new Result(Status.PROCESSING, null, "审核服务暂时异常", safe, retryable && !permanent);
+    }
+
+    private static Failure failure(Integer code) {
+        return new Failure(code == null ? "EMPTY_RESPONSE" : "PROVIDER_" + code,
+                code == null || code == 403 || code == 404 || code == 405 || code >= 500);
+    }
+
+    private static final class Failure extends RuntimeException {
+        final String code;
+        final boolean retryable;
+        Failure(String code, boolean retryable) { this.code = code; this.retryable = retryable; }
     }
 }

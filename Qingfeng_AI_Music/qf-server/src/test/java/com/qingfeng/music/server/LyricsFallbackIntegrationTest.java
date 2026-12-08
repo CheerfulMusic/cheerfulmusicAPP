@@ -105,6 +105,57 @@ class LyricsFallbackIntegrationTest extends PlaybackLyricsIntegrationTest {
     @Test void dailyAudioBudgetPreventsAdditionalPaidCalls(){
         cloudFixture();var bounded=new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,40).withDailySeconds(30);bounded.processOnce();assertEquals(0,transcribe.submits.get());assertEquals("PENDING",state());
     }
+    void usedCandidates(String provider,int count,double seconds) {
+        var history=fixture();preparation.enqueueArchived(25);
+        String source="asset:"+history.asset();
+        jdbc.update("UPDATE lyrics_preparation_job SET state='READY' WHERE source_key=?",source);
+        jdbc.update("UPDATE media_lyrics_timeline SET state='READY',words_json='[]' WHERE asset_id=?",history.asset());
+        for(int i=1;i<=count;i++)jdbc.update("INSERT INTO lyrics_preparation_candidate(source_key,attempt,stage,provider,state,audio_seconds) VALUES(?,?,?,?,?,?)",
+                source,i,provider.equals("native")?"ORIGINAL":"TRANSCRIBE",provider,"READY",seconds);
+    }
+    @Test void fortyNativeReadsDoNotBlockTheNextRecordingOrSpendFallbackBudget() {
+        usedCandidates("native",40,0);
+        var nativeSong=fixture();preparation.enqueueArchived(25);
+        int reservations=jdbc.queryForObject("SELECT COUNT(*) FROM model_usage_reservation WHERE kind='TIMING'",Integer.class);
+        preparation.processOnce();preparation.processOnce();
+        assertEquals("READY",repository.find(nativeSong.asset()).orElseThrow().status());
+        assertEquals(1,timing.calls.get());
+        transcriptionFixture();preparation.processOnce();
+        assertEquals(1,transcribe.submits.get());
+        assertEquals(reservations,jdbc.queryForObject("SELECT COUNT(*) FROM model_usage_reservation WHERE kind='TIMING'",Integer.class));
+    }
+    @Test void exhaustedFallbackCountDoesNotBlockNativeBehindAnOlderQueuedTranscription() {
+        usedCandidates("kie",1,90);
+        var waiting=transcriptionFixture();
+        jdbc.update("UPDATE lyrics_preparation_job SET created_at=TIMESTAMP '2000-01-01 00:00:00' WHERE asset_id=?",waiting.asset());
+        var next=fixture();preparation.enqueueArchived(25);
+        var bounded=new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,1);
+        bounded.processOnce();bounded.processOnce();
+        assertEquals("READY",repository.find(next.asset()).orElseThrow().status());
+        assertEquals("PREPARING",repository.find(waiting.asset()).orElseThrow().status());
+        assertEquals(1,timing.calls.get());assertEquals(0,transcribe.submits.get());
+        assertEquals(0,jdbc.queryForObject("SELECT attempts FROM lyrics_preparation_job WHERE asset_id=?",Integer.class,waiting.asset()));
+    }
+    @Test void exhaustedFallbackAudioBudgetStillAllowsNativeReadsAndExistingResultPolls() {
+        var polling=transcriptionFixture();preparation.processOnce();
+        assertEquals(1,transcribe.submits.get());
+        var waiting=transcriptionFixture();
+        jdbc.update("UPDATE lyrics_preparation_job SET duration_s=90,created_at=TIMESTAMP '2000-01-01 00:00:00' WHERE asset_id=?",waiting.asset());
+        var nativeSong=fixture();preparation.enqueueArchived(25);
+        var bounded=new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,40).withDailySeconds(0);
+        due();bounded.processOnce();bounded.processOnce();bounded.processOnce();
+        assertEquals("READY",repository.find(polling.asset()).orElseThrow().status());
+        assertEquals("READY",repository.find(nativeSong.asset()).orElseThrow().status());
+        assertEquals("PREPARING",repository.find(waiting.asset()).orElseThrow().status());
+        assertEquals(1,transcribe.submits.get());assertEquals(1,transcribe.polls.get());
+    }
+    @Test void aZeroFallbackBudgetKeepsNativeReadsIdempotent() {
+        var f=fixture();preparation.enqueueArchived(25);
+        var bounded=new LyricsPreparation(jdbc,new TransactionTemplate(manager),repository,timing,transcribe,0);
+        bounded.processOnce();bounded.processOnce();
+        assertEquals("READY",repository.find(f.asset()).orElseThrow().status());
+        assertEquals(1,timing.calls.get());assertEquals(0,transcribe.submits.get());
+    }
     @Test void successfulArchiveQueuesEveryAudioBeforePlaybackAndAnEnqueueFailureCanBeRecovered(){
         var f=fixture();String task=jdbc.queryForObject("SELECT generation_task_id FROM media_asset WHERE id=?",String.class,f.asset());
         var repo=(com.qingfeng.music.infrastructure.persistence.generation.MyBatisExecutionRepository)executions;

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { apiUrl, ApiError } from '../../shared/http/api-client'
 import { getImageReviews, imageReviewStatus, type ImageReviewStatus } from '../../shared/http/image-reviews'
+import ImageReviewNotice from '../../shared/media/ImageReviewNotice.vue'
 import { showLoginDialog } from '../../shared/identity/login-dialog'
 import { formatDate, t } from '../../shared/i18n'
 import DistributionDraft from './DistributionDraft.vue'
@@ -43,6 +44,7 @@ const heading = ref<HTMLElement>()
 const catalog = ref<Catalog>()
 const order = ref<Order>()
 const coverReview = ref<ImageReviewStatus>()
+const coverReviewRefresh = ref(0)
 let coverReviewRequest = 0
 let coverReviewTimer: number | undefined
 const uploadingCover = ref(false)
@@ -430,6 +432,7 @@ function clearCoverReviewTimer() {
 async function refreshCoverReview(id: string, remaining = 60) {
   if (distributionLocalAcceptance.value || distributionBrowserPreview.value) return
   clearCoverReviewTimer()
+  coverReviewRefresh.value++
   const request = ++coverReviewRequest
   const reviews = await getImageReviews(id)
   if (request !== coverReviewRequest || order.value?.id !== id) return
@@ -917,13 +920,15 @@ function eventName(type: string) {
             <div><dt>{{ c('授权证明', 'Proof of rights') }}</dt><dd><a v-if="order.evidence" :href="distributionFile(order, 'EVIDENCE')">{{ order.evidence.name }}</a><template v-else>—</template></dd></div>
             <div><dt>{{ c('发行授权声明', 'Authorization statement') }}</dt><dd>{{ c('已确认', 'Accepted') }}</dd></div>
           </dl>
-          <p v-if="coverReviewMessage && order.draft.coverRights !== 'operator'" class="distribution-subtitle" role="status">{{ coverReviewMessage }}</p>
           <div class="distribution-actions">
             <button type="button" class="distribution-button" :disabled="busy" @click="advance(3)">{{ c('返回修改', 'Edit details') }}</button>
             <button v-if="(coverReview === 'PENDING' || coverReview === 'PROCESSING') && order.draft.coverRights !== 'operator'" type="button" class="distribution-button" :disabled="busy" @click="refreshArtwork">{{ c('刷新审核状态', 'Refresh review status') }}</button>
             <button type="button" class="distribution-button primary" :disabled="busy || (coverReview === 'REJECTED' && order.draft.coverRights !== 'operator')" @click="submit">{{ c('提交人工审核', 'Submit for review') }}</button>
           </div>
         </section>
+
+        <ImageReviewNotice v-if="order && (step === 3 || step === 4) && order.draft.coverRights !== 'operator' && !distributionLocalAcceptance && !distributionBrowserPreview"
+          kind="DISTRIBUTION_COVER" :target="order.id" :refresh-key="coverReviewRefresh" :fallback-status="coverReview" @changed="coverReview = $event.status" />
 
         <aside v-if="step === 2 && currentSong" class="distribution-panel distribution-summary">
           <h2>{{ c('支付确认', 'Payment confirmation') }}</h2>

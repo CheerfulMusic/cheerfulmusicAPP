@@ -28,6 +28,7 @@ class CatalogSafetyTest(unittest.TestCase):
             self.assertEqual(cycle['tenure_type'], 'REGULAR')
             self.assertEqual(cycle['total_cycles'], 0)
             self.assertFalse(plan['payment_preferences']['auto_bill_outstanding'])
+            self.assertEqual(plan['payment_preferences']['payment_failure_threshold'], 1)
             self.assertEqual(plan['payment_preferences']['setup_fee']['value'], '0.00')
 
     def test_apply_without_explicit_private_inputs_cannot_make_provider_requests(self):
@@ -49,6 +50,7 @@ class CatalogSafetyTest(unittest.TestCase):
             self.assertEqual(plan['billing_cycles'][0]['frequency'], dict(interval_unit='YEAR', interval_count=1))
             self.assertEqual(plan['billing_cycles'][0]['total_cycles'], 0)
             self.assertFalse(plan['payment_preferences']['auto_bill_outstanding'])
+            self.assertEqual(plan['payment_preferences']['payment_failure_threshold'], 1)
             self.assertEqual(plan['taxes'], dict(percentage='0', inclusive=True))
 
     def test_annual_apply_requires_explicit_private_inputs_too(self):

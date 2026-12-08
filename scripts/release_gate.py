@@ -113,6 +113,10 @@ FEATURE_MIGRATION_SHA256 = {
     "V85__stripe_membership_receipt_checks.sql": "29a39b427470223e5ad0a44342917d822a98bc256871c00e5337672f858a8665",
     "V86__paypal_checkout_cancellation.sql": "040033f5d76c7203fd61e53b04465dd4cfd9cbbb2494282fc8eca7b93f2a63f6",
     "V87__wechat_h5_payments.sql": "8be6edbda5e3531173b28b11352d079c515d546d1dbe3ba4db4963196832228e",
+    "V88__discover_song_title_lock.sql": "75c6e3395d35ef2c33965493914eea4213e3fbc3ffad4a17d504f55547cf4b81",
+    "V89__song_share_video_jobs.sql": "ffdec75f81e01b2ef32a99efccc4bde77226d390553521a54ce2db7a421c6899",
+    "V90__image_review_recovery.sql": "d5606508e2e86c7b546ce751a0abc4b28551e2d5a7cffa101f812f13d3799d58",
+    "V91__text_review_recovery.sql": "686de5cf771e0ab1993d101794c8cd206efdcef0726d107212860e3f921c3505",
     "V79__membership_recovery.sql": "c399e22686bbdb62615dba99a46ce986c01e1a236073b52c45e5492d464d5440",
     "V78__paypal_direct_memberships.sql": "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386",
     "V77__membership_checkout_payment_method.sql": "898e29cc67dc75c6c452a40fadc69a844efdc7cf91f8f8a2098c3eb5b86c6328",
@@ -301,6 +305,10 @@ def verify_migration_set(normalized):
         ("V85__stripe_membership_receipt_checks.sql", "stripeMembershipReceiptCheckVersion"),
         ("V86__paypal_checkout_cancellation.sql", "paypalCheckoutCancellationVersion"),
         ("V87__wechat_h5_payments.sql", "wechatH5PaymentVersion"),
+        ("V88__discover_song_title_lock.sql", "discoverSongTitleLockVersion"),
+        ("V89__song_share_video_jobs.sql", "songShareVideoJobsVersion"),
+        ("V90__image_review_recovery.sql", "imageReviewRecoveryVersion"),
+        ("V91__text_review_recovery.sql", "textReviewRecoveryVersion"),
     ):
         if name not in normalized:
             break
@@ -512,7 +520,15 @@ def verify_contract(jar, contract_path, trusted_sha, expected_source):
 def us_release_history(jar, artifact, *, first_version=78):
     """Return the US Flyway rows from the verified package, up to its actual last migration."""
     versions = artifact['migrationContract']
-    if versions.get('paypalCheckoutCancellationVersion') == '86' and versions.get('stripeMembershipReceiptCheckVersion') == '85':
+    if versions.get('textReviewRecoveryVersion') == '91':
+        last = 91
+        required = {'annualMembershipCreditVersion':'84', 'stripeMembershipReceiptCheckVersion':'85',
+                    'paypalCheckoutCancellationVersion':'86', 'wechatH5PaymentVersion':'87',
+                    'discoverSongTitleLockVersion':'88', 'songShareVideoJobsVersion':'89',
+                    'imageReviewRecoveryVersion':'90'}
+        if any(versions.get(key) != value for key,value in required.items()):
+            raise GateError('Incomplete V91 migration contract')
+    elif versions.get('paypalCheckoutCancellationVersion') == '86' and versions.get('stripeMembershipReceiptCheckVersion') == '85':
         last = 87 if versions.get('wechatH5PaymentVersion') == '87' else 86
     elif 'stripeMembershipReceiptCheckVersion' not in versions and 'paypalCheckoutCancellationVersion' not in versions:
         last = 84

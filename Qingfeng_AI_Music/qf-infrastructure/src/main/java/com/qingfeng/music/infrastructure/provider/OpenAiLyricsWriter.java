@@ -98,6 +98,7 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
                 用户明确补充的信息可以写进歌词。只用照片时，可写观察与想象，不冒充真实经历。
                 给出非空的 plan.suggestedArrangement，简明说明曲风、节奏和配器，演唱声音只填入 vocalGender。
                 """;
+            prompt += com.qingfeng.music.lyrics.application.PhotoLyricsWriter.TITLE_INSTRUCTION;
             var parts = new ArrayList<Map<String, Object>>(jpegs.size() + 1);
             parts.add(Map.of("type","input_text","text",content));
             for (byte[] jpeg : jpegs) {
@@ -178,6 +179,14 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
             "text", Map.of("format", Map.of("type", "json_schema", "name", "missing_lyric_sections", "strict", true, "schema", object(properties))),
             "reasoning", Map.of("effort", "low"), "max_output_tokens", 4000, "store", false, "stream", false));
         return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText, reportCapacityForFallback);
+    }
+
+    @Override public String correctMixedLanguage(SectionRepair request) {
+        String body = json.writeValueAsString(Map.of("model", model, "instructions", LyricsLanguageRepair.instructions(),
+            "input", List.of(Map.of("role", "user", "content", json.writeValueAsString(LyricsLanguageRepair.material(request)))),
+            "text", Map.of("format", Map.of("type", "text")), "reasoning", Map.of("effort", "low"),
+            "max_output_tokens", 8000, "store", false, "stream", false));
+        return LyricsLanguageRepair.post(client, endpoint, key, body, request, this::outputText);
     }
 
     private String outputText(String body) {

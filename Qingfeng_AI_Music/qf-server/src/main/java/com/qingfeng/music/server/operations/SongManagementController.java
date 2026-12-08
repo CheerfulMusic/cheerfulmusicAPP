@@ -34,9 +34,10 @@ class SongManagementController {
         return response(new Capabilities(jobs.available(),actor.canDownloadSongs(),actor.canProcessSongs(),actor.canEditSongs()&&actor.canEdit()&&actor.canPublish(),processor.available(SongAudioJobs.Kind.MP3),processor.available(SongAudioJobs.Kind.SEPARATE),processor.available(SongAudioJobs.Kind.TIMELINE)));
     }
     @GetMapping ResponseEntity<?> list(Authentication auth,@RequestParam(defaultValue="") String q,
+            @RequestParam(defaultValue="") String user,
             @RequestParam(defaultValue="") String source,@RequestParam(defaultValue="") String status,
             @RequestParam(required=false) Instant after,@RequestParam(required=false) Instant before,@RequestParam(defaultValue="0") int page) {
-        viewer(auth);return response(catalog.list(q,source,status,after,before,page));
+        viewer(auth);return response(catalog.list(q,user,source,status,after,before,page));
     }
     @GetMapping("/{source}/{song}") ResponseEntity<?> detail(Authentication auth,@PathVariable SongManagementCatalog.Source source,@PathVariable String song) {
         viewer(auth);return response(catalog.detail(source,song));

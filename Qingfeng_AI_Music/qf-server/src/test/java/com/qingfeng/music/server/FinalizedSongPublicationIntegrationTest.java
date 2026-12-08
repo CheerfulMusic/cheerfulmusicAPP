@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 
 @ActiveProfiles("test")
 @Import(GenerationSubmissionIntegrationTest.Providers.class)
-@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql"},
+@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql"},
         statements = "CREATE TABLE membership_period(owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))",
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
@@ -99,14 +99,16 @@ class FinalizedSongPublicationIntegrationTest {
         assertEquals("Test title", media.get(song.owner(), song.work().id(), v1.id()).finalizedTitle());
     }
 
-    @Test void renamesAFinalizedRecordingUntilFirstDiscoverPublication() throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void bothRenameRoutesKeepTheTitleLockedAfterWithdrawal(boolean legacyRoute) throws Exception {
         var song = song();
         var recording = recording(song);
         var work = song.work().id();
         var original = publications.finalizePrivately(song.owner(), work, recording.id(),
                 recording.versionNumber(), song.work().version(), "Original title");
         assertFalse(original.discoverTitleLocked());
-        var renamed = publications.rename(song.owner(), work, recording.id(), "Original title", " New title ");
+        var renamed = legacyRoute ? publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "Original title", " New title ").asset()
+                : publications.rename(song.owner(), work, recording.id(), "Original title", " New title ");
         assertEquals("New title", renamed.finalizedTitle());
         assertEquals("SONG_FINALIZATION_CONFLICT", assertThrows(DomainException.class, () ->
                 publications.rename(song.owner(), work, recording.id(), "Original title", "Stale title")).code());
@@ -117,6 +119,21 @@ class FinalizedSongPublicationIntegrationTest {
         assertTrue(media.get(song.owner(), work, recording.id()).discoverTitleLocked());
         assertEquals("SONG_TITLE_LOCKED", assertThrows(DomainException.class, () ->
                 publications.rename(song.owner(), work, recording.id(), "New title", "Changed title")).code());
+        assertEquals("SONG_TITLE_LOCKED", assertThrows(DomainException.class, () ->
+                publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "New title", "Changed title")).code());
+        assertEquals("New title", media.get(song.owner(), work, recording.id()).finalizedTitle());
+    }
+
+    @Test void legacyRenameAlsoUpdatesAProfileOnlyReleaseBeforeFirstDiscoverPublication() throws Exception {
+        var song = song(); var recording = recording(song); String work = song.work().id();
+        artists.save(song.owner(), "Test artist", "", null, false, null, false, null);
+        publications.finalizePrivately(song.owner(), work, recording.id(), recording.versionNumber(), song.work().version(), "Original title");
+        var previous = artists.publishSong(song.owner(), work, recording.id(), null, "Original title");
+        var renamed = publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "Original title", "New title");
+        assertEquals("New title", renamed.asset().finalizedTitle());
+        var release = artists.selection(song.owner(), work).song();
+        assertEquals("New title", release.title()); assertTrue(release.version() > previous.version());
+        assertFalse(renamed.asset().discoverTitleLocked());
     }
 
     @Test void approvalPublishesOnlyTheConfirmedVersionAndApprovedCover() throws Exception {

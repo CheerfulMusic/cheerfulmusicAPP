@@ -32,7 +32,6 @@ import {
   type DiscoverArtist, type DiscoverShelves, type DiscoverSong,
 } from '../api/artist'
 import christmasCover from '../../../assets/discover/playlists/christmas.webp'
-import EventBanner from '../../music-events/EventBanner.vue'
 import { newYorkSummit } from '../../music-events/event'
 
 const props = defineProps<{ publicEntry?: boolean }>()
@@ -233,15 +232,14 @@ const genreShelves = computed(() => discoverGenres.map(section => {
   return { ...section, square, wide }
 }))
 const walkedFarRow = vocalPerformanceRows.find(row => row.track.id === 'vocal-zou-le-na-me-yuan')!
-type HeroSlide = { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey?: string; target?: string }
+type HeroSlide = { row: DiscoverShelfTrack; artwork: HeroArtwork; artworkKey?: string; target?: string; event?: boolean }
 const bannerImageUrl = (id: string) => apiUrl('public/editorial/banner-images/' + encodeURIComponent(id))
 
 function managedHero(item: EditorialTrack): HeroSlide {
   const banner = item.ref.banner
   const row = editorialRow(item)
   const cover = item.ref.coverImage ? row.track.cover : item.cover
-  const inherited = item.ref.coverImage ? undefined : inheritedHeroArtwork[item.ref.artwork ?? '']
-  const original = inherited ?? { desktop: cover, compact: cover, position: 'center' }
+  const original: HeroArtwork = { desktop: cover, compact: cover, position: 'center' }
   const desktop = banner?.desktopImage ? bannerImageUrl(banner.desktopImage) : undefined
   const compact = banner?.mobileImage ? bannerImageUrl(banner.mobileImage) : desktop
   const artwork = desktop || compact ? {
@@ -250,25 +248,25 @@ function managedHero(item: EditorialTrack): HeroSlide {
   } : original
   const target = banner?.jump === 'SONG' && item.ref.source === 'PUBLIC_RELEASE'
     ? discoverSongHref(item.ref) : banner?.jump === 'URL' ? banner.url ?? undefined : undefined
-  return { row, artworkKey: item.ref.coverImage ? undefined : item.ref.artwork ?? undefined, artwork, target }
+  return { row, artwork, target, event: item.ref.source === 'EVENT' }
 }
 
-function originalHeroSlides(invited: boolean): HeroSlide[] {
+function originalHeroSlides(): HeroSlide[] {
   const streetlight = popularSongs.value.find(item => item.song.id === streetlightSongId) ?? supplementalHeroSong.value
   const mascot = popularSongs.value.find(item => item.song.id === mascotSongId) ?? mascotRelease.value
   const candidates = popularSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
   if (streetlight) candidates.splice(1, 0, streetlight)
-  const rankedSlots = discoverSongArtwork.length - Number(Boolean(mascot)) - Number(invited)
-  const releases = invited || candidates.length ? candidates : latestSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
+  const rankedSlots = discoverSongArtwork.length - Number(Boolean(mascot)) - 1
+  const releases = candidates.length ? candidates : latestSongs.value.filter(item => !excludedRankedHeroIds.has(item.song.id))
   const ordered: DiscoverShelfTrack[] = withTracks(releases.slice(0, rankedSlots))
   if (mascot) {
     const track = publicTrack(mascot.artistId, mascot.song)
     ordered.splice(2, 0, { ...mascot, track: { ...track, cover: discoverCoverUrl(mascot.song), audio: discoverAudioUrl(mascot.song), publication: mascot } })
   }
-  if (invited) ordered.splice(3, 0, prayerBeneathTheStarsRow)
+  ordered.splice(3, 0, prayerBeneathTheStarsRow)
 
   const slides: HeroSlide[] = [
-    ...(invited ? [{ row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedHeroArtwork['walked-far']! }] : []),
+    { row: walkedFarRow, artworkKey: 'walked-far', artwork: inheritedHeroArtwork['walked-far']! },
     ...ordered.map((row, index) => {
       const artworkKey = row.track.id === mascotSongId ? 'mascot' : row === prayerBeneathTheStarsRow ? 'prayer' : 'slot-' + index
       return { row, artworkKey, artwork: inheritedHeroArtwork[artworkKey]! }
@@ -276,7 +274,7 @@ function originalHeroSlides(invited: boolean): HeroSlide[] {
   ]
   const release = latestSongs.value.find(item => item.song.id === christmasSongId)
     ?? popularSongs.value.find(item => item.song.id === christmasSongId)
-    ?? (invited ? christmasTracks.value.find(track => track.id === christmasSongId)?.publication : undefined)
+    ?? christmasTracks.value.find(track => track.id === christmasSongId)?.publication
   if (release) {
     const track = publicDiscoverTrack(release)
     slides.push({ row: { ...release, track }, artworkKey: 'christmas', artwork: inheritedHeroArtwork.christmas! })
@@ -289,24 +287,17 @@ const songSlides = computed<HeroSlide[]>(() => {
   if (slot && !slot.enabled) return []
   if (slot) return slot.tracks.filter(item => !item.ref.banner?.endsAt
     || Date.parse(item.ref.banner.endsAt) > carouselTime.value).map(managedHero)
-  return originalHeroSlides(!props.publicEntry)
+  return originalHeroSlides()
 })
 const heroSlides = computed(() => {
-  const slides: { id: string; title: string; artwork: HeroArtwork; row?: DiscoverShelfTrack; target?: string }[] =
-    songSlides.value.map(({ row, artwork, target }) => ({ id: row.track.id, title: row.track.title, row, artwork, target }))
-  if (showSummit.value) slides.unshift({
-    id: newYorkSummit.path,
-    title: newYorkSummit.title,
-    artwork: { desktop: newYorkSummit.artwork, compact: newYorkSummit.artwork, position: newYorkSummit.artworkPosition },
-  })
-  return slides
+  return songSlides.value.map(({ row, artwork, target, event }) => ({ id: row.track.id, title: row.track.title, row, artwork, target, event }))
 })
 const heroSlideCount = computed(() => heroSlides.value.length)
 const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.id === selectedHeroId.value)))
 const activeHero = computed(() => heroSlides.value[heroIndex.value])
-const isSummitSlide = computed(() => activeHero.value?.id === newYorkSummit.path)
+const isEventSlide = computed(() => activeHero.value?.event)
 const hero = computed(() => activeHero.value?.row)
-const heroRows = computed(() => songSlides.value.map(slide => slide.row))
+const heroRows = computed(() => songSlides.value.filter(slide => !slide.event).map(slide => slide.row))
 function displayedHeroArtwork(artwork: HeroArtwork): HeroArtwork {
   const { desktop, fallback } = artwork
   if (!fallback || !unavailableHeroImages.value.has(desktop)) return artwork
@@ -604,9 +595,9 @@ function loadEditorialPlacements(editorial: ReturnType<typeof loadEditorial>) {
       if (disposed || placed.value[capture.key]) return capture.send(undefined)
       if (capture.key === 'discover.carousel') {
         if (failed.has('carousel') || failed.has('latest') || !christmasReady) return capture.send(undefined)
-        const refs = (invited: boolean) => originalHeroSlides(invited)
+        const refs = originalHeroSlides()
           .map(slide => captureRef(slide.row.track, undefined, slide.artworkKey))
-        return capture.send(refs(true), refs(false))
+        return capture.send(refs)
       }
       if (capture.key === 'discover.featured') return capture.send(failed.has('latest') || failed.has('featured')
         ? undefined : featuredRows.value.map(row => captureRef(row.track)))
@@ -670,8 +661,7 @@ onBeforeUnmount(() => {
               @error="useHeroImageFallback(heroBefore)">
           </picture>
         </div>
-        <EventBanner v-if="isSummitSlide" class="discover-hero-main discover-event-slide" :class="{ 'is-single': heroSlideCount === 1 }" :event="newYorkSummit" />
-        <div v-else-if="hero && heroBackground" class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
+        <div v-if="hero && heroBackground" class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
           <picture>
             <source media="(max-width: 760px)" :srcset="heroBackground.compact">
             <img class="discover-hero-background" :src="heroBackground.desktop"
@@ -684,7 +674,8 @@ onBeforeUnmount(() => {
             <h2 :class="{ 'is-long-title': heroTitleLength > 10, 'is-very-long-title': heroTitleLength > 32 }" :title="hero.track.title"><RouterLink v-if="hero.song && hero.publishedAt" class="discover-song-title-link" :to="discoverSongHref(hero.song)">{{ hero.track.title }}</RouterLink><template v-else>{{ hero.track.title }}</template></h2>
             <RouterLink v-if="hero.artistId && hero.stageName" class="discover-hero-artist" :to="{ name: 'artist-home', params: { id: hero.artistId } }">{{ hero.stageName }}</RouterLink>
             <span v-else-if="hero.stageName || hero.track.id === walkedFarRow.track.id" class="discover-hero-artist discover-mobile-hero-artist">{{ hero.stageName || t('青风音乐') }}</span>
-            <button type="button" class="discover-hero-listen" :aria-label="t(playing(hero.track) ? '暂停 {title}' : '试听 {title}', { title: hero.track.title })" @click="play(hero, heroRows)"><PlaybackIcon :playing="playing(hero.track)" />{{ t(playing(hero.track) ? '暂停' : '立即聆听') }}</button>
+            <a v-if="isEventSlide && heroTarget" class="discover-hero-listen" :href="heroTarget">{{ t('查看活动') }} →</a>
+            <button v-else-if="!isEventSlide" type="button" class="discover-hero-listen" :aria-label="t(playing(hero.track) ? '暂停 {title}' : '试听 {title}', { title: hero.track.title })" @click="play(hero, heroRows)"><PlaybackIcon :playing="playing(hero.track)" />{{ t(playing(hero.track) ? '暂停' : '立即聆听') }}</button>
           </div>
         </div>
         <div v-if="heroSlideCount > 1" class="discover-hero-preview discover-hero-preview-after">

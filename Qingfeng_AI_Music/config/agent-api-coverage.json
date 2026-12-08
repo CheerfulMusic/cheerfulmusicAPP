@@ -2,6 +2,20 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "BrowserDownloadController",
+      "source": "com/qingfeng/music/server/web/app/BrowserDownloadController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/app/download-links/status\")",
+        "@PostMapping(\"/api/app/download-links\")",
+        "@GetMapping(BrowserDownloadLinks.PUBLIC_PATH + \"/{token}\")",
+        "@GetMapping(BrowserDownloadLinks.PUBLIC_PATH + \"/{token}/file\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "Authenticated and CSRF-protected capability issuance for an already unlocked recording; short-lived public download page and Range attachment access without transferring an account session; no model-invocable payment action"
+      ]
+    },
+    {
       "controller": "PayPalMembershipController",
       "source": "com/qingfeng/music/server/payment/PayPalMembershipController.java",
       "mappingDeclarations": [
@@ -117,11 +131,31 @@
       "source": "com/qingfeng/music/server/web/app/ImageModerationController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/image-reviews\")",
-        "@GetMapping"
+        "@GetMapping",
+        "@PostMapping(\"/{id}/retry\")",
+        "@PostMapping(\"/{id}/appeal\")"
       ],
       "mode": "native",
       "flows": [
-        "Read the signed-in creator's image moderation state for profile and release settings"
+        "Read the signed-in creator's image moderation state and safe feedback for profile and release settings",
+        "Retry the creator's saved candidate within the existing bounded attempt budget after explicit user action",
+        "Request one human appeal for the creator's retained rejected candidate; never approve an image automatically"
+      ]
+    },
+    {
+      "controller": "TextModerationController",
+      "source": "com/qingfeng/music/server/web/app/TextModerationController.java",
+      "mappingDeclarations": [
+        "@RequestMapping(\"/api/app/text-reviews\")",
+        "@GetMapping",
+        "@PostMapping(\"/{id}/retry\")",
+        "@PostMapping(\"/{id}/appeal\")"
+      ],
+      "mode": "native",
+      "flows": [
+        "Read only the signed-in creator's text review metadata; never expose private candidate bodies to visitors",
+        "Retry the saved text candidate within the bounded attempt budget after explicit user action",
+        "Request one human appeal for an automatically rejected candidate; never approve content automatically"
       ]
     },
     {
@@ -637,6 +671,7 @@
       "source": "com/qingfeng/music/server/web/app/CreditsController.java",
       "mappingDeclarations": [
         "@RequestMapping(\"/api/app/credits\")",
+        "@GetMapping(\"/history\")",
         "@GetMapping"
       ],
       "mode": "tool",
@@ -1185,7 +1220,7 @@
         "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\",\"/newyork/artists\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
-        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
+        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/account/credits\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
         "@GetMapping(\"/zh/\")",
         "@GetMapping({\"/zh\", \"/zh/index.html\", \"/zh-CN\", \"/zh-CN/\", \"/zh-CN/index.html\"})",
         "@GetMapping({\"/en\", \"/en/\", \"/en/index.html\"})",

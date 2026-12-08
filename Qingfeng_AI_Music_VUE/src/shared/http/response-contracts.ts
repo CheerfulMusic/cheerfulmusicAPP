@@ -147,8 +147,24 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/analytics/trace-consent')return obj(value)&&(method==='POST'?value.enabled===true&&text(value.token):method==='DELETE'?(value.deleted===true||value.revoked===true&&value.cleanupStatus==='PENDING'):method==='GET'&&typeof value.authorized==='boolean')
  if(path==='public/csrf')return obj(value)&&text(value.token)
  if(path==='app/image-reviews')return method==='GET'&&list(value,row=>obj(row)
-   &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER'].includes(String(row.kind))
-   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status)))
+   &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER','ALBUM_COVER'].includes(String(row.kind))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status))
+   &&(row.id===undefined||text(row.id))&&(row.message===undefined||str(row.message))
+   &&(row.reviewNote===undefined||nullableText(row.reviewNote)))
+ if(/^app\/image-reviews\/[\w-]+\/(?:retry|appeal)$/.test(path))return method==='POST'&&obj(value)&&text(value.id)
+   &&['PROFILE_AVATAR','PROFILE_COVER','SONG_COVER','DISTRIBUTION_COVER','ALBUM_COVER'].includes(String(value.kind))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(value.status))&&str(value.message)
+   &&typeof value.canRetry==='boolean'&&typeof value.canAppeal==='boolean'
+ if(path==='app/text-reviews')return method==='GET'&&list(value,row=>obj(row)
+   &&['ARTIST_NAME','ARTIST_BIO','SONG_DESCRIPTION','ALBUM_TITLE','ALBUM_DESCRIPTION','SONG_STORY'].includes(String(row.kind))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status))&&text(row.id)&&str(row.message))
+ if(path==='app/artist-profile/text-reviews')return method==='GET'&&list(value,row=>obj(row)
+   &&['ARTIST_NAME','ARTIST_BIO'].includes(String(row.kind))&&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status))
+   &&(row.note===undefined||nullableText(row.note)))
+ if(/^app\/text-reviews\/[\w-]+\/(?:retry|appeal)$/.test(path))return method==='POST'&&obj(value)&&text(value.id)
+   &&['ARTIST_NAME','ARTIST_BIO','SONG_DESCRIPTION','ALBUM_TITLE','ALBUM_DESCRIPTION','SONG_STORY'].includes(String(value.kind))
+   &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(value.status))&&str(value.message)
+   &&typeof value.canRetry==='boolean'&&typeof value.canAppeal==='boolean'
  if(/^public\/discover\/songs\/[^/]+\/\d+$/.test(path))return method==='GET'&&obj(value)&&discoverSong(value.release)
    &&(value.durationSeconds===null||num(value.durationSeconds))&&str(value.lyrics)&&str(value.description)
    &&typeof value.signedIn==='boolean'&&typeof value.canEditDescription==='boolean'&&discoverLikes(value.likes)
@@ -238,6 +254,17 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  }
  if(path==='app/stripe/membership/pricing/check')return method==='POST'&&obj(value)&&typeof value.available==='boolean'
  if(/^app\/stripe\/membership\/upgrade\/[^/]+\/cancel$/.test(path))return method==='POST'&&obj(value)&&obj(value.result)&&['CLOSED','PAID','CANCEL_REQUESTED','MANUAL'].includes(String(value.result.state))&&obj(value.membership)&&typeof value.membership.available==='boolean'
+ if(path.split('?')[0]==='app/credits/history')return method==='GET'&&obj(value)&&Number.isSafeInteger(value.balance)
+  &&obj(value.summary)&&['charged','returned','spent'].every(k=>Number.isSafeInteger((value.summary as Record<string,unknown>)[k]))
+  &&Number.isSafeInteger(value.total)&&Number(value.total)>=0&&Number.isSafeInteger(value.page)&&Number(value.page)>=0&&value.pageSize===20
+  &&(value.nextCursor===null||typeof value.nextCursor==='string'&&/^[A-Za-z0-9_-]{1,200}$/.test(value.nextCursor))
+  &&Array.isArray(value.items)&&value.items.length<=20&&value.items.every(v=>obj(v)&&typeof v.id==='string'&&/^[a-f0-9]{64}$/.test(v.id)
+    &&['MUSIC','LYRICS','REWRITE','DOWNLOAD','COVER','TIMING','VIDEO','AVATAR','ASSISTANT','OTHER','INCOME','ADJUSTMENT','TOPUP','GIFT','MEMBERSHIP','REFUND'].includes(String(v.kind))
+    &&['COMPLETED','PROCESSING','REFUNDED','REFUND_PENDING','RECORDED','SCHEDULED','ACTIVE','EXPIRED','UNAVAILABLE','ACTION_REQUIRED'].includes(String(v.status))
+    &&['availableFrom','availableUntil'].every(k=>v[k]===null||typeof v[k]==='string'&&Number.isFinite(Date.parse(v[k] as string)))
+    &&['amount','charged','returned'].every(k=>Number.isSafeInteger(v[k]))&&Number(v.charged)>=0&&Number(v.returned)>=0
+    &&typeof v.createdAt==='string'&&Number.isFinite(Date.parse(v.createdAt))&&(v.returnedAt===null||typeof v.returnedAt==='string'&&Number.isFinite(Date.parse(v.returnedAt)))
+    &&(v.workId===null||typeof v.workId==='string'&&/^[a-f0-9-]{36}$/i.test(v.workId))&&(v.workTitle===null||typeof v.workTitle==='string')&&typeof v.workDeleted==='boolean')
  if(path==='app/credits')return method==='GET'&&obj(value)&&typeof value.enabled==='boolean'&&num(value.balance)&&num(value.musicCost)
  if(path==='app/referrals')return method==='GET'&&obj(value)&&text(value.code)
  if(path==='app/referrals/accept')return method==='POST'&&obj(value)&&value.accepted===true

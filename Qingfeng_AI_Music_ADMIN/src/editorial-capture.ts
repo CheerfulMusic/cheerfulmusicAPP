@@ -79,10 +79,6 @@ export function captureEditorialLayout(key: string, signal: AbortSignal): Promis
         finish(new Error('前台栏目未完整加载，请确认打开的是对应前台版本、已通过访问验证，再重试。'))
         return
       }
-      if (key === 'discover.carousel' && (!Array.isArray(layout.publicItems) || layout.publicItems.length > 10)) {
-        finish(new Error('前台未返回完整的公开轮播，请使用支持双轮播采集的前台版本后重试。'))
-        return
-      }
       finish(undefined, layout)
     }
     const deadline = Date.now() + 45_000
