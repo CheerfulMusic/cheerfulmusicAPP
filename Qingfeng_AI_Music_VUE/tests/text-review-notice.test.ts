@@ -12,9 +12,17 @@ vi.mock('../src/shared/http/text-reviews',async original=>({
 const processing:TextReview={kind:'ARTIST_BIO',id:'review-1',status:'PROCESSING',canRetry:true,canAppeal:false,
   message:'内容已保存，审核服务暂时异常，正在自动重试。原内容继续显示。'}
 let wrapper:VueWrapper
-beforeEach(()=>{vi.useFakeTimers();vi.clearAllMocks();api.read.mockResolvedValue([processing])})
+beforeEach(()=>{
+  vi.useFakeTimers();vi.clearAllMocks();api.read.mockResolvedValue([processing])
+  HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  HTMLDialogElement.prototype.close=function(){this.open=false}
+})
 afterEach(()=>{wrapper?.unmount();vi.useRealTimers();vi.restoreAllMocks()})
-async function show(){wrapper=mount(TextReviewNotice,{props:{kind:'ARTIST_BIO'}});await flushPromises()}
+async function show(){
+  wrapper=mount(TextReviewNotice,{props:{kind:'ARTIST_BIO'},global:{stubs:{Teleport:true}}});await flushPromises()
+  const details=wrapper.find('[aria-label="查看个人简介审核详情"]')
+  if(details.exists()){await details.trigger('click');await flushPromises()}
+}
 
 it('retries the saved text candidate and automatically shows the subsequent staff feedback',async()=>{
   api.retry.mockResolvedValue(processing);await show()
@@ -59,8 +67,10 @@ it('does not leak a late review across songs and stops polling when the notice i
 
 it('shows an authoritative submission receipt immediately while a status read is unavailable',async()=>{
   api.read.mockRejectedValue(new Error('offline'))
-  wrapper=mount(TextReviewNotice,{props:{kind:'ARTIST_BIO',initialReview:processing}});await flushPromises()
-  expect(wrapper.get('[role=status]').text()).toContain('原内容继续显示')
+  wrapper=mount(TextReviewNotice,{props:{kind:'ARTIST_BIO',initialReview:processing},global:{stubs:{Teleport:true}}});await flushPromises()
+  await wrapper.get('[aria-label="查看个人简介审核详情"]').trigger('click');await flushPromises()
+  expect(wrapper.get('dialog').text()).toContain('原内容继续显示')
+  expect(wrapper.get('dialog').text()).toContain('上次记录')
   expect(wrapper.get('[role=alert]').text()).toContain('读取失败')
 })
 

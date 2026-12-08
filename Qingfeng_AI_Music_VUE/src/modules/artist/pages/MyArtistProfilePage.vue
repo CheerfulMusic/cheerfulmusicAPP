@@ -28,10 +28,33 @@ const profile = ref<ArtistProfile>()
 const imageReviews = ref<Partial<Record<ImageReviewKind, ImageReviewStatus>>>({})
 let active = true
 const reviewRefresh = ref(0)
-const profileImageReviews = [
-  { kind: 'PROFILE_AVATAR', name: '头像' },
-  { kind: 'PROFILE_COVER', name: '主页封面' },
-] as const
+const avatarReview = ref<InstanceType<typeof ImageReviewNotice>>()
+const coverReview = ref<InstanceType<typeof ImageReviewNotice>>()
+const nameReview = ref<InstanceType<typeof TextReviewNotice>>()
+const bioReview = ref<InstanceType<typeof TextReviewNotice>>()
+const reviewListOpen = ref(false)
+const reviewItems = computed(() => [
+  { kind: 'PROFILE_AVATAR', notice: avatarReview.value },
+  { kind: 'PROFILE_COVER', notice: coverReview.value },
+  { kind: 'ARTIST_NAME', notice: nameReview.value },
+  { kind: 'ARTIST_BIO', notice: bioReview.value },
+].filter(item => item.notice?.presentation.visible))
+const reviewTone = computed(() => reviewItems.value.some(item => item.notice?.presentation.tone === 'rejected') ? 'rejected' : 'neutral')
+const reviewSummary = computed(() => reviewItems.value.length === 1 ? reviewItems.value[0]!.notice!.presentation.summary
+  : t('有 {count} 项资料需要查看', { count: reviewItems.value.length }))
+function fieldReview(kind: string) { return reviewItems.value.find(item => item.kind === kind)?.notice }
+function openReviewSummary() {
+  if (reviewItems.value.length === 1) reviewItems.value[0]!.notice?.open()
+  else reviewListOpen.value = !reviewListOpen.value
+}
+async function editReviewedImage(kind: ProfileImageKind) {
+  await setEditing(true)
+  openImageEditor(kind)
+}
+async function editReviewedText(kind: 'ARTIST_NAME' | 'ARTIST_BIO') {
+  await setEditing(true)
+  if (kind === 'ARTIST_BIO') document.getElementById('profile-tagline')?.focus()
+}
 const route = useRoute()
 const textReviews = ref<Partial<Record<TextReviewKind, TextReview>>>({})
 async function refreshTextReviews() {
@@ -298,9 +321,10 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
     <p v-if="notice" class="notice" role="status">{{ t(notice) }}</p>
     <p v-if="error" class="notice error" role="alert">{{ t(error) }}</p>
     <template v-if="profile">
-      <ImageReviewNotice v-for="item in profileImageReviews" :key="item.kind" :kind="item.kind" :refresh-key="reviewRefresh" @changed="reviewChanged" />
-      <TextReviewNotice kind="ARTIST_NAME" :initial-review="textReviews.ARTIST_NAME" :refresh-key="reviewRefresh" @changed="reviewChanged" />
-      <TextReviewNotice kind="ARTIST_BIO" :initial-review="textReviews.ARTIST_BIO" :refresh-key="reviewRefresh" @changed="reviewChanged" />
+      <ImageReviewNotice ref="avatarReview" kind="PROFILE_AVATAR" :refresh-key="reviewRefresh" headless editable @changed="reviewChanged" @edit="editReviewedImage('avatar')" />
+      <ImageReviewNotice ref="coverReview" kind="PROFILE_COVER" :refresh-key="reviewRefresh" headless editable @changed="reviewChanged" @edit="editReviewedImage('cover')" />
+      <TextReviewNotice ref="nameReview" kind="ARTIST_NAME" :initial-review="textReviews.ARTIST_NAME" :refresh-key="reviewRefresh" headless editable @changed="reviewChanged" @edit="editReviewedText('ARTIST_NAME')" />
+      <TextReviewNotice ref="bioReview" kind="ARTIST_BIO" :initial-review="textReviews.ARTIST_BIO" :refresh-key="reviewRefresh" headless editable @changed="reviewChanged" @edit="editReviewedText('ARTIST_BIO')" />
     </template>
     <p v-if="loading" class="notice" role="status">{{ t('正在读取资料…') }}</p>
     <button v-else-if="!profile" type="button" class="button secondary" @click="load">{{ t('重试') }}</button>
@@ -331,7 +355,8 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
         <h1 ref="editHeading" tabindex="-1">{{ t('我的资料') }}</h1>
         <p>{{ t('管理个人信息、作品与账号设置') }}</p>
       </header>
-      <section class="profile-card profile-summary" aria-labelledby="profile-summary-name">
+      <div class="profile-card profile-overview">
+      <section class="profile-summary" aria-labelledby="profile-summary-name">
         <div class="profile-avatar-wrap">
           <ArtistAvatar v-if="avatarSrc" :name="stageName" :src="avatarSrc" />
           <span v-else class="profile-avatar-default" aria-hidden="true"><img src="/brand/logo-symbol.svg" alt=""></span>
@@ -342,6 +367,7 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
         <div class="profile-summary-copy">
           <h2 id="profile-summary-name">{{ profile.stageName || t('你的艺名') }}</h2>
           <p v-if="profile.tagline">{{ profile.tagline }}</p>
+          <button v-if="fieldReview('PROFILE_AVATAR')" type="button" class="profile-review-badge" :class="fieldReview('PROFILE_AVATAR')!.presentation.tone" @click="avatarReview?.open()">{{ t('头像') }} · {{ avatarReview!.presentation.badge }}</button>
           <dl class="profile-stats">
             <div v-if="workCount !== null"><dt>{{ t('作品') }}</dt><dd>{{ workCount }}</dd></div>
             <div><dt>{{ t('主页作品') }}</dt><dd>{{ profile.songs.length }}</dd></div>
@@ -352,27 +378,39 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
           <button v-if="!editing" ref="editButton" type="button" class="profile-pill profile-edit-button" :disabled="busy" @click="editProfile">{{ t('编辑资料') }}</button>
         </div>
       </section>
+      <div v-if="reviewItems.length" class="profile-review-summary" :class="reviewTone">
+        <button type="button" class="profile-review-toggle" :aria-expanded="reviewItems.length > 1 ? reviewListOpen : undefined" @click="openReviewSummary">
+          <span aria-hidden="true">ⓘ</span><span role="status" aria-live="polite">{{ reviewSummary }}</span>
+          <span class="profile-review-action">{{ t(reviewItems.length === 1 && reviewTone === 'rejected' ? '查看原因' : '查看状态') }} <span aria-hidden="true">›</span></span>
+        </button>
+        <ul v-if="reviewListOpen && reviewItems.length > 1" class="profile-review-list">
+          <li v-for="item in reviewItems" :key="item.kind"><button type="button" @click="item.notice?.open()">{{ item.notice!.presentation.summary }} <span aria-hidden="true">›</span></button></li>
+        </ul>
+      </div>
+      </div>
       <SummitRewardCard :celebrate="false" :artist-id="profile.published ? profile.publicId : null" />
       <div class="profile-columns">
         <form class="profile-card profile-form" aria-labelledby="profile-basic-title" @submit.prevent="save">
           <h2 id="profile-basic-title" class="profile-card-title"><NavIcon name="account" />{{ t('基本信息') }}</h2>
           <fieldset :disabled="saving">
             <template v-if="editing">
-              <label class="profile-form-row">
-                <span>{{ t('艺名') }}</span>
-                <input ref="nameInput" v-model="stageName" maxlength="30" :required="profile.published" :placeholder="t('填写你想在主页显示的名字')">
-              </label>
+              <div class="profile-form-row">
+                <label for="profile-stage-name">{{ t('艺名') }}</label>
+                <div><input id="profile-stage-name" ref="nameInput" v-model="stageName" maxlength="30" :required="profile.published" :placeholder="t('填写你想在主页显示的名字')">
+                  <button v-if="fieldReview('ARTIST_NAME')" type="button" class="profile-review-badge" :class="nameReview!.presentation.tone" @click="nameReview?.open()">{{ nameReview!.presentation.badge }}</button>
+                </div>
+              </div>
               <div class="profile-form-row profile-user-id">
                 <span>{{ t('用户编号') }}</span>
                 <span class="profile-user-id-value">{{ userId || '—' }}</span>
               </div>
-              <label class="profile-form-row profile-tagline">
-                <span>{{ t('个人简介') }}</span>
-                <span class="profile-signature-input">
-                  <textarea v-model="tagline" rows="2" maxlength="120" :placeholder="t('写一句话介绍自己（选填）')" />
+              <div class="profile-form-row profile-tagline">
+                <label for="profile-tagline">{{ t('个人简介') }}</label>
+                <div><span class="profile-signature-input">
+                  <textarea id="profile-tagline" v-model="tagline" rows="2" maxlength="120" :placeholder="t('写一句话介绍自己（选填）')" />
                   <small aria-hidden="true">{{ tagline.length }} / 120</small>
-                </span>
-              </label>
+                </span><button v-if="fieldReview('ARTIST_BIO')" type="button" class="profile-review-badge" :class="bioReview!.presentation.tone" @click="bioReview?.open()">{{ bioReview!.presentation.badge }}</button></div>
+              </div>
               <div class="profile-form-row">
                 <span>{{ t('主页封面') }}</span>
                 <div class="profile-cover-settings">
@@ -385,6 +423,7 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
                     </span>
                   </button>
                   <div class="profile-inline-actions">
+                    <button v-if="fieldReview('PROFILE_COVER')" type="button" class="profile-review-badge" :class="coverReview!.presentation.tone" @click="coverReview?.open()">{{ coverReview!.presentation.badge }}</button>
                     <button v-if="coverSrc" type="button" class="profile-pill" @click="useDefaultCover">{{ t('恢复默认封面') }}</button>
                     <small class="profile-field-hint">{{ t('JPG、PNG 或 WebP，原图最大 50 MB') }}</small>
                   </div>
@@ -406,6 +445,7 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
               <div class="profile-form-row">
                 <dt>{{ t('艺名') }}</dt>
                 <dd :class="{ empty: !profile.stageName }">{{ profile.stageName || '—' }}
+                  <button v-if="fieldReview('ARTIST_NAME')" type="button" class="profile-review-badge" :class="nameReview!.presentation.tone" @click="nameReview?.open()">{{ nameReview!.presentation.badge }}</button>
                 </dd>
               </div>
               <div class="profile-form-row profile-user-id">
@@ -415,6 +455,7 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
               <div class="profile-form-row">
                 <dt>{{ t('个人简介') }}</dt>
                 <dd :class="{ empty: !profile.tagline }">{{ profile.tagline || '—' }}
+                  <button v-if="fieldReview('ARTIST_BIO')" type="button" class="profile-review-badge" :class="bioReview!.presentation.tone" @click="bioReview?.open()">{{ bioReview!.presentation.badge }}</button>
                 </dd>
               </div>
               <div class="profile-form-row">
@@ -422,6 +463,7 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
                 <dd>
                   <img v-if="coverSrc" class="profile-cover-thumbnail" :src="coverSrc" :alt="t('自定义封面')">
                   <span v-else class="empty">{{ t('默认封面') }}</span>
+                  <button v-if="fieldReview('PROFILE_COVER')" type="button" class="profile-review-badge" :class="coverReview!.presentation.tone" @click="coverReview?.open()">{{ coverReview!.presentation.badge }}</button>
                 </dd>
               </div>
               <div class="profile-form-row">
@@ -487,6 +529,19 @@ onBeforeUnmount(() => { active = false; clearImageDrafts() })
 .profile-heading p { margin: 0; color: var(--muted); font-size: 13px; }
 .profile-card { min-width: 0; border: 1px solid var(--profile-line); border-radius: 16px; background: var(--profile-card); box-shadow: var(--profile-shadow); }
 .profile-summary { display: flex; align-items: center; gap: clamp(18px, 3vw, 34px); padding: 17px 19px 17px clamp(18px, 4vw, 42px); }
+.profile-overview { overflow: hidden; }
+.profile-review-summary { border-top: 1px solid var(--profile-line); color: #75646a; font-size: 13px; }
+.profile-review-summary.rejected { color: #a93624; }
+.profile-review-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px clamp(16px, 3vw, 30px); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.profile-review-action { margin-left: auto; white-space: nowrap; font-size: 12px; }
+.profile-review-action > span { margin-left: 4px; }
+.profile-review-list { margin: 0; padding: 0 16px 10px 34px; list-style: none; }
+.profile-review-list button { min-height: 40px; padding: 6px 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.profile-review-list button span { margin-left: 8px; }
+.profile-review-badge { display: inline-flex; align-items: center; vertical-align: middle; min-height: 28px; margin: 4px 0 4px 7px; padding: 3px 8px; border: 1px solid #e9dfe2; border-radius: 7px; background: #fff8f6; color: #79632f; font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer; white-space: normal; }
+.profile-review-badge.rejected { border-color: #f0d4cb; color: #a93624; }
+.profile-review-badge.neutral { background: #f7f4f5; color: #75646a; }
+.profile-review-toggle:focus-visible, .profile-review-list button:focus-visible, .profile-review-badge:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -3px; }
 .profile-avatar-wrap { --artist-avatar-size: clamp(70px, 9vw, 98px); flex: none; position: relative; display: grid; }
 .profile-avatar-default {
   display: grid;

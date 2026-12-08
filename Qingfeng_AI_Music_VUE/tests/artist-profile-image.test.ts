@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper, type DOMWrapper } from '@vue/test-utils'
 import { toRaw } from 'vue'
 
-const mocks = vi.hoisted(() => ({ decode: vi.fn(), draw: vi.fn(), encode: vi.fn(), load: vi.fn(), save: vi.fn() }))
+const mocks = vi.hoisted(() => ({ decode: vi.fn(), draw: vi.fn(), encode: vi.fn(), load: vi.fn(), save: vi.fn(), reviews: vi.fn() }))
 vi.mock('../src/modules/artist/model/profile-image', async importOriginal => ({
   ...await importOriginal<typeof import('../src/modules/artist/model/profile-image')>(),
   drawProfileCrop: mocks.draw,
@@ -13,9 +13,9 @@ vi.mock('../src/shared/media/image-upload', async importOriginal => ({
   decodeUploadImage: mocks.decode, encodeUploadJpeg: mocks.encode,
 }))
 vi.mock('../src/platform', () => ({ platform: { kind: 'web' } }))
-vi.mock('../src/shared/i18n', () => ({ t: (message: string) => message }))
+vi.mock('../src/shared/i18n', () => ({ t: (message: string, params: Record<string, string | number> = {}) => message.replace(/\{(\w+)\}/g, (placeholder, key: string) => String(params[key] ?? placeholder)) }))
 vi.mock('../src/modules/music-events/SummitRewardCard.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('../src/shared/http/api-client', () => ({ ApiError: class ApiError extends Error {}, currentCreatorId: () => '11111111-1111-4111-8111-111111111111', getJson: async () => [] }))
+vi.mock('../src/shared/http/api-client', () => ({ ApiError: class ApiError extends Error {}, currentCreatorId: () => '11111111-1111-4111-8111-111111111111', getJson: (path: string) => mocks.reviews(path) }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 vi.mock('/brand/logo-symbol.svg', () => ({ default: '/brand/logo-symbol.svg' }))
 vi.mock('../src/modules/artist/api/artist', () => ({
@@ -95,6 +95,7 @@ beforeEach(() => {
   mocks.decode.mockReset()
   mocks.encode.mockReset()
   mocks.load.mockResolvedValue(profile())
+  mocks.reviews.mockResolvedValue([])
   mocks.save.mockResolvedValue(profile())
   mocks.decode.mockImplementation(async () => decoded())
   mocks.encode.mockImplementation(async () => jpeg())
@@ -114,6 +115,27 @@ afterEach(() => {
 })
 
 describe('profile image cropping and save lifecycle', () => {
+  it('consolidates outstanding reviews beneath the profile summary and keeps field details accessible', async () => {
+    mocks.reviews.mockImplementation(async (path: string) => path.includes('image-reviews') ? [
+      { kind: 'PROFILE_AVATAR', status: 'APPROVED', id: 'old-avatar' },
+      { kind: 'PROFILE_COVER', status: 'REJECTED', id: 'cover-review', message: '请换一张图片。' },
+    ] : [{ kind: 'ARTIST_BIO', status: 'PENDING', id: 'bio-review', message: '新内容正在审核，原内容继续显示。' }])
+    const wrapper = mount(MyArtistProfilePage, { attachTo: document.body, global: { stubs: { RouterLink: true, Teleport: true } } })
+    wrappers.push(wrapper); await flushPromises()
+    expect(wrapper.find('.profile-heading').element.compareDocumentPosition(wrapper.get('.profile-overview').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(wrapper.findAll('.profile-review-summary')).toHaveLength(1)
+    expect(wrapper.get('.profile-review-toggle').text()).toContain('2')
+    expect(wrapper.find('.review-notice').exists()).toBe(false)
+    expect(wrapper.find('dialog').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('cover-review')
+    expect(wrapper.text()).not.toContain('头像审核通过')
+    await wrapper.get('.profile-review-toggle').trigger('click')
+    expect(wrapper.get('.profile-review-list').text()).toContain('主页封面需要更换')
+    expect(wrapper.get('.profile-review-list').text()).toContain('个人简介审核中')
+    await wrapper.get('.profile-review-list button').trigger('click'); await flushPromises()
+    expect(wrapper.get('dialog').text()).toContain('请换一张图片')
+    expect(wrapper.get('dialog details').attributes('open')).toBeUndefined()
+  })
   it('keeps the current draft when an approved review refreshes the saved profile', async () => {
     const wrapper = await editingPage()
     await wrapper.get('textarea').setValue('还在编辑的个人简介')

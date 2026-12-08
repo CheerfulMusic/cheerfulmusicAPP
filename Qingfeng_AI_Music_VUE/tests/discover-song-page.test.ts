@@ -76,7 +76,7 @@ describe('Discover song detail', () => {
 
     expect(mocks.description).toHaveBeenCalledWith(song, '待审核的歌曲简介')
     expect(view.get('.song-detail-about .song-detail-words').text()).toBe(original)
-    expect(view.get('.song-detail-about [role="status"]').text()).toContain('新内容正在审核')
+    expect(view.get('.song-detail-about [role="status"]').text()).toContain('歌曲简介审核中')
     expect(view.get('.song-detail-about').text()).not.toContain('待审核的歌曲简介')
   })
 

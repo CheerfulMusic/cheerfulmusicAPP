@@ -13,8 +13,17 @@ vi.mock('../src/shared/http/image-reviews', async original => ({
 const rejected: ImageReview = { id: 'review-1', kind: 'SONG_COVER', status: 'REJECTED', reasonCode: 'POLITICS',
   message: '封面疑似涉及政治敏感元素，未通过自动审核。', canAppeal: true, canRetry: false }
 let wrapper: VueWrapper
-function show() { wrapper = mount(ImageReviewNotice, { props: { kind: 'SONG_COVER', target: 'work-1' } }); return flushPromises() }
-beforeEach(() => { vi.useFakeTimers(); vi.clearAllMocks(); api.read.mockResolvedValue([rejected]) })
+async function show() {
+  wrapper = mount(ImageReviewNotice, { props: { kind: 'SONG_COVER', target: 'work-1' }, global: { stubs: { Teleport: true } } })
+  await flushPromises()
+  const details = wrapper.find('[aria-label="查看封面审核详情"]')
+  if (details.exists()) { await details.trigger('click'); await flushPromises() }
+}
+beforeEach(() => {
+  vi.useFakeTimers(); vi.clearAllMocks(); api.read.mockResolvedValue([rejected])
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
+})
 afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 it('explains rejection without claiming the song or existing cover was removed', async () => {
