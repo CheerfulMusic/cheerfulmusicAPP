@@ -2,6 +2,20 @@
   "scope": "All current controller routes. Tool = conversational domain action; native = real UI in/alongside chat, retaining original permissions; protocol = transport, authentication or verified callback, not model-invocable. No arbitrary HTTP executor.",
   "controllers": [
     {
+      "controller": "BrowserDownloadController",
+      "source": "com/qingfeng/music/server/web/app/BrowserDownloadController.java",
+      "mappingDeclarations": [
+        "@GetMapping(\"/api/app/download-links/status\")",
+        "@PostMapping(\"/api/app/download-links\")",
+        "@GetMapping(BrowserDownloadLinks.PUBLIC_PATH + \"/{token}\")",
+        "@GetMapping(BrowserDownloadLinks.PUBLIC_PATH + \"/{token}/file\")"
+      ],
+      "mode": "native+protocol",
+      "flows": [
+        "Authenticated and CSRF-protected capability issuance for an already unlocked recording; short-lived public download page and Range attachment access without transferring an account session; no model-invocable payment action"
+      ]
+    },
+    {
       "controller": "PayPalMembershipController",
       "source": "com/qingfeng/music/server/payment/PayPalMembershipController.java",
       "mappingDeclarations": [

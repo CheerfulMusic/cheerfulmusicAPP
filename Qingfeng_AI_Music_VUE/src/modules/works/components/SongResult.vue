@@ -54,10 +54,10 @@ function adjustMusic() {
   if (props.pending || props.checking) emit('regenerate')
   else void withMusicAccess(() => emit('regenerate'))
 }
-async function download() {
+async function download(external?: boolean) {
   const extension = props.asset.contentType === 'audio/wav' ? '.wav' : '.mp3'
   const title = versionTitle.value
-  await downloadSong(downloadPath.value, audioUrl(props.work.id, props.asset.id, true, title), title + extension)
+  await downloadSong(downloadPath.value, audioUrl(props.work.id, props.asset.id, true, title), title + extension, external)
 }
 const track=computed(()=>({id:props.asset.id,title:versionTitle.value,cover:props.cover||defaultCover(),audio:audioUrl(props.work.id,props.asset.id),provenance:props.asset.origin}))
 watch(versionTitle, title => player.updateTitles(new Map([[props.asset.id,title]])))
@@ -159,7 +159,7 @@ async function saveTitle() {
         </div>
         <div class="song-secondary-actions">
           <button class="button secondary" type="button" :disabled="busy && (pending || checking || !memberMusicLocked)" @click="adjustMusic">{{ t(pending ? '查看生成进度' : checking ? '核对生成进度' : asset.finalizedTitle ? (hasContinuation ? '打开新版草稿' : '基于此版本新建草稿') : asset.origin==='GENERATED' ? '调整音乐' : '重新制作一首') }}</button>
-          <button class="button secondary" type="button" @click="download">{{ t('下载') }}</button>
+          <button class="button secondary" type="button" @click="download()">{{ t('下载') }}</button>
           <details v-if="!draft" ref="moreActions" class="song-more-actions" @focusout="leaveActions" @keydown.esc.stop.prevent="closeMore(true)">
             <summary class="button secondary">{{ t('更多') }} <span aria-hidden="true">⌄</span></summary>
             <div class="song-more-panel" @click="closeMore(true)">
@@ -168,6 +168,7 @@ async function saveTitle() {
             </div>
           </details>
         </div>
+        <button class="text-button" type="button" @click="download(true)">{{ t('无法下载？获取浏览器下载链接') }}</button>
         <p v-if="publicationNotice" ref="publicationFeedback" class="publication-feedback" :class="{ 'is-error': publicationFailure }" :role="publicationFailure ? 'alert' : 'status'">{{ t(publicationNotice) }}</p>
         <p v-if="publicationLabel" class="publication-status" role="status">{{ t(publicationLabel) }}</p>
       </div>

@@ -3374,4 +3374,13 @@ export const english: Record<string, string> = {
   '期间净扣分': 'Net credits deducted',
   '全部变动按实际记账时间逐笔展示。期间净扣分为本期扣分减本期退分，可为负数；会员待生效额度不代表可用余额。': 'All activity is shown at its actual posting time. Net deductions equal charges minus refunds in this period and can be negative. Scheduled membership credits are not yet available.',
   '消费记录按扣分时间筛选，已发生的退款合并到原消费。当前可用余额还受积分有效期及使用范围影响。': 'Spending is filtered by the charge date, with recorded refunds combined with the original charge. Available credits also depend on expiry and usage restrictions.',
+  "确认下载歌曲": "Confirm song download",
+  "确认并解锁下载": "Unlock download",
+  "无法下载？获取浏览器下载链接": "Trouble downloading? Get a browser download link",
+  "下载链接暂不可用，请稍后重试；已解锁的版本不会重复扣费。": "Download links are temporarily unavailable. Try again later; an unlocked recording will not be charged again.",
+  "复制下方下载链接，用 Safari、Chrome 或 Edge 打开即可保存歌曲，无需重新登录。": "Copy the download link below into Safari, Chrome or Edge to save your song. No sign-in is needed.",
+  "链接自生成起15分钟内有效，仅用于下载当前音频版本，请勿转发。": "This private link expires 15 minutes after creation and downloads only this recording. Do not forward it.",
+  "下载权限已确认；已解锁的版本不会重复扣费。": "Download access is confirmed. An unlocked recording will not be charged again.",
+  "临时下载链接": "Temporary download link",
+  "复制下载链接": "Copy download link",
 }

@@ -3,6 +3,7 @@ import { currentCreatorId, ensureCreator, requestJson, ApiError } from '../../..
 import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import { musicAccessNotice, promptIfMusicLocked } from '../../../shared/identity/music-membership'
 import { t } from '../../../shared/i18n'
+import { confirmCreation } from '../../../shared/creation/confirmation'
 import { loadCredits } from '../../../shared/identity/credit-balance'
 
 export interface DownloadStatus { unlocked: boolean; price: number; perAudio?: boolean }
@@ -11,13 +12,11 @@ export async function downloadStatus(path: string): Promise<DownloadStatus> {
   return requestJson<DownloadStatus>(path)
 }
 const pendingDownloads = new Map<string, Promise<boolean>>()
-export function downloadSong(path: string, url: string, filename: string): Promise<boolean> {
+export function downloadSong(path: string, url: string, filename: string, external = needsExternalDownloadBrowser()): Promise<boolean> {
   if (path.startsWith('app/works/') && promptIfMusicLocked()) return Promise.resolve(false)
-  // WeChat can block attachment delivery after unlock. Guide before any paid operation.
-  if (needsExternalDownloadBrowser()) { showBrowserDownloadHelp(); return Promise.resolve(false) }
   const pending = pendingDownloads.get(path)
   if (pending) return pending
-  const operation = startDownload(path, url, filename).finally(() => pendingDownloads.delete(path))
+  const operation = startDownload(path, url, filename, external).finally(() => pendingDownloads.delete(path))
   pendingDownloads.set(path, operation)
   return operation
 }
@@ -46,17 +45,24 @@ async function recoverUnlock(path: string, owner: string): Promise<boolean> {
   return false
 }
 
-async function startDownload(path: string, url: string, filename: string): Promise<boolean> {
+async function startDownload(path: string, url: string, filename: string, external: boolean): Promise<boolean> {
   try {
     await ensureCreator()
     const owner = currentCreatorId()
     const status = await requestJson<DownloadStatus>(path)
     sameAccount(owner)
+    if (external) {
+      const readiness = await requestJson<{ available: boolean }>('app/download-links/status')
+      sameAccount(owner)
+      if (!readiness.available) throw new Error(t('下载链接暂不可用，请稍后重试；已解锁的版本不会重复扣费。'))
+    }
     const prompt = status.perAudio ? t('首次下载这个音频版本需 {price} 积分。会员期内重复下载本版本免费。确认解锁？', { price: status.price })
       : path.startsWith('public/gifts/')
       ? t('首次下载此作品需 {price} 积分，同一作品已分享给你的其他版本可免费下载。确认解锁？', { price: status.price })
       : t('首次下载此作品需 {price} 积分，解锁后可免费下载此作品的其他版本。确认解锁？', { price: status.price })
-    if (!status.unlocked && status.price > 0 && !window.confirm(prompt)) return false
+    if (!status.unlocked && status.price > 0 && !await confirmCreation({
+      title: t('确认下载歌曲'), message: prompt, confirmLabel: t('确认并解锁下载'), total: status.price,
+    })) return false
     if (!status.unlocked) {
       try {
         sameAccount(owner)
@@ -68,6 +74,15 @@ async function startDownload(path: string, url: string, filename: string): Promi
       } finally { void loadCredits().catch(() => undefined) }
     }
     sameAccount(owner)
+    if (external) {
+      const result = await requestJson<{ path: string; expiresAt: string }>('app/download-links', 'POST', { source: path, filename })
+      sameAccount(owner)
+      if (typeof result?.path !== 'string' || !/^\/api\/public\/download-links\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(result.path))
+        throw new Error(t('下载链接暂不可用，请稍后重试；已解锁的版本不会重复扣费。'))
+      const target = new URL(result.path, new URL(url, window.location.href))
+      showBrowserDownloadHelp(target.href)
+      return true
+    }
     const link = document.createElement('a'); link.href = url; link.download = filename
     document.body.appendChild(link); link.click(); link.remove()
     return true

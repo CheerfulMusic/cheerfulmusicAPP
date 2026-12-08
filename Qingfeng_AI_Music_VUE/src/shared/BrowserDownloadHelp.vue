@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
-import { browserDownloadOpen, closeBrowserDownloadHelp } from './browser-download'
+import { browserDownloadOpen, browserDownloadLink, closeBrowserDownloadHelp } from './browser-download'
 import { t } from './i18n'
 const dialog = ref<HTMLDialogElement>()
 const copied = ref(false)
@@ -8,10 +8,12 @@ const page = ref('')
 watch(browserDownloadOpen, async open => {
   if (open) {
     copied.value = false
-    page.value = window.location.href
+    page.value = browserDownloadLink.value
     await nextTick()
-    dialog.value?.showModal()
-  } else dialog.value?.close()
+    if (typeof dialog.value?.showModal === 'function') dialog.value.showModal()
+    else dialog.value?.setAttribute('open', '')
+  } else if (typeof dialog.value?.close === 'function') dialog.value.close()
+  else dialog.value?.removeAttribute('open')
 })
 async function copyPage() {
   try { await navigator.clipboard.writeText(page.value); copied.value = true }
@@ -21,12 +23,12 @@ async function copyPage() {
 <template>
   <dialog ref="dialog" class="download-help" aria-labelledby="download-help-title" @close="closeBrowserDownloadHelp" @cancel="closeBrowserDownloadHelp">
     <h2 id="download-help-title">{{ t('请在系统浏览器下载歌曲') }}</h2>
-    <p>{{ t('微信内置浏览器可能限制文件下载。请通过页面右上角菜单选择「在浏览器打开」，然后再次点击下载。') }}</p>
-    <p>{{ t('电脑和手机均可复制当前页面链接，用 Edge、Chrome 或 Safari 打开。若需要登录，请使用同一账号；已解锁的作品不会重复扣费。') }}</p>
-    <p>{{ t('本次操作未发起解锁或扣费。') }}</p>
-    <label for="download-page-link">{{ t('当前页面链接') }}</label>
+    <p>{{ t('复制下方下载链接，用 Safari、Chrome 或 Edge 打开即可保存歌曲，无需重新登录。') }}</p>
+    <p>{{ t('链接自生成起15分钟内有效，仅用于下载当前音频版本，请勿转发。') }}</p>
+    <p>{{ t('下载权限已确认；已解锁的版本不会重复扣费。') }}</p>
+    <label for="download-page-link">{{ t('临时下载链接') }}</label>
     <input id="download-page-link" :value="page" readonly @focus="($event.target as HTMLInputElement).select()" />
-    <div class="download-help-actions"><button type="button" @click="copyPage">{{ copied ? t('链接已复制') : t('复制页面链接') }}</button><button type="button" @click="closeBrowserDownloadHelp">{{ t('关闭') }}</button></div>
+    <div class="download-help-actions"><button type="button" @click="copyPage">{{ copied ? t('链接已复制') : t('复制下载链接') }}</button><button type="button" @click="closeBrowserDownloadHelp">{{ t('关闭') }}</button></div>
   </dialog>
 </template>
 <style scoped>

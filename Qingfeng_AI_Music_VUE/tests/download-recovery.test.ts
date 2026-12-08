@@ -4,6 +4,7 @@ import { resetCreatorSession } from '../src/shared/http/api-client'
 import { downloadSong } from '../src/modules/works/api/download'
 
 vi.mock('../src/shared/identity/credit-balance', () => ({ loadCredits: vi.fn(async () => undefined) }))
+vi.mock('../src/shared/creation/confirmation', () => ({ confirmCreation: vi.fn(async () => true) }))
 
 afterEach(() => { resetCreatorSession(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -28,7 +29,6 @@ it('recovers when the real HTTP client aborts but the server commits the unlock 
   }))
   Object.defineProperty(window, 'confirm', { value: vi.fn(), configurable: true })
   Object.defineProperty(window, 'alert', { value: vi.fn(), configurable: true })
-  vi.spyOn(window, 'confirm').mockReturnValue(true)
   const alert = vi.spyOn(window, 'alert').mockImplementation(() => {})
   const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
@@ -41,4 +41,5 @@ it('recovers when the real HTTP client aborts but the server commits the unlock 
   expect(posts).toBe(1)
   expect(click).toHaveBeenCalledOnce()
   expect(alert).not.toHaveBeenCalled()
+  expect(window.confirm).not.toHaveBeenCalled()
 })

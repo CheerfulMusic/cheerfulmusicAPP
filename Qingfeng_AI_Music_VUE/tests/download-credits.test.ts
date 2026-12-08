@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const api=vi.hoisted(()=>({ensure:vi.fn(),request:vi.fn(),login:vi.fn(),owner:vi.fn(),credits:vi.fn()}))
+const api=vi.hoisted(()=>({ensure:vi.fn(),request:vi.fn(),login:vi.fn(),owner:vi.fn(),credits:vi.fn(),confirm:vi.fn()}))
 vi.mock('../src/shared/http/api-client',()=>({currentCreatorId:api.owner,ensureCreator:api.ensure,requestJson:api.request,ApiError:class ApiError extends Error {constructor(message:string,public status:number,public code?:string){super(message)}}}))
 vi.mock('../src/shared/identity/login-dialog',()=>({showLoginDialog:api.login}))
 vi.mock('../src/shared/identity/credit-balance',()=>({loadCredits:api.credits}))
+vi.mock('../src/shared/creation/confirmation',()=>({confirmCreation:api.confirm}))
 import { downloadSong } from '../src/modules/works/api/download'
 import { ApiError } from '../src/shared/http/api-client'
 import { musicAccessNotice, resetMusicMembership } from '../src/shared/identity/music-membership'
@@ -13,22 +14,24 @@ describe('download unlock',()=>{
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MicroMessenger/7.0.20 WindowsWechat/3.9.12',
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) MicroMessenger/6.8.0 MacWechat/3.8.9',
   'Mozilla/5.0 (Windows NT 10.0) WindowsWechat/4.0',
-  'Mozilla/5.0 (Macintosh) WeChat/4.0'])('guides desktop and mobile WeChat before authentication or charging: %s',async userAgent=>{
+  'Mozilla/5.0 (Macintosh) WeChat/4.0', 'iPhone Instagram 350', 'iPhone FBAN/FBIOS', 'Android TikTok'])('issues a recording-scoped download link in embedded browsers: %s',async userAgent=>{
   vi.stubGlobal('navigator',{userAgent})
   const {browserDownloadOpen,closeBrowserDownloadHelp}=await import('../src/shared/browser-download')
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
-  expect(await downloadSong('app/works/w/audio/a/download','/song?download=true','song.mp3')).toBe(false)
+  api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockResolvedValueOnce({available:true}).mockResolvedValueOnce({unlocked:true}).mockResolvedValueOnce({path:'/api/public/download-links/p.'+'a'.repeat(43),expiresAt:'2030-01-01T00:00:00Z'})
+  api.confirm.mockResolvedValue(true)
+  expect(await downloadSong('app/works/w/audio/a/download','/song?download=true','song.mp3')).toBe(true)
   expect(browserDownloadOpen.value).toBe(true)
-  expect(api.ensure).not.toHaveBeenCalled();expect(api.request).not.toHaveBeenCalled();expect(click).not.toHaveBeenCalled()
+  expect(api.ensure).toHaveBeenCalledOnce();expect(api.request).toHaveBeenLastCalledWith('app/download-links','POST',{source:'app/works/w/audio/a/download',filename:'song.mp3'});expect(click).not.toHaveBeenCalled()
   closeBrowserDownloadHelp()
  })
  beforeEach(()=>{vi.restoreAllMocks();vi.resetAllMocks();api.ensure.mockResolvedValue(undefined);api.owner.mockReturnValue('creator');api.credits.mockResolvedValue(undefined);Object.defineProperty(window,'confirm',{value:vi.fn(),configurable:true});Object.defineProperty(window,'alert',{value:vi.fn(),configurable:true})})
  it('confirms first charge and starts download after unlock',async()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockResolvedValueOnce({unlocked:true,price:15})
-  vi.spyOn(window,'confirm').mockReturnValue(true);const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  api.confirm.mockResolvedValue(true);const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('app/works/w/audio/a/download','/song?download=true','song.mp3')).toBe(true)
   expect(api.request).toHaveBeenNthCalledWith(2,'app/works/w/audio/a/download','POST',{},30000)
-  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('15'))
+  expect(api.confirm).toHaveBeenCalledWith(expect.objectContaining({total:15}))
   expect(click).toHaveBeenCalledOnce()
  })
  it('downloads an unlocked work without charging again',async()=>{
@@ -38,16 +41,16 @@ describe('download unlock',()=>{
  })
  it('authorizes a newly shared version for free when the work was already purchased',async()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:0}).mockResolvedValueOnce({unlocked:true,price:0})
-  const confirm=vi.spyOn(window,'confirm');const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  const confirm=api.confirm;const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(true)
   expect(confirm).not.toHaveBeenCalled();expect(api.request).toHaveBeenNthCalledWith(2,'path','POST',{},30000);expect(click).toHaveBeenCalledOnce()
  })
  it('does not download after cancelled confirmation or insufficient credits',async()=>{
-  api.request.mockResolvedValueOnce({unlocked:false,price:10});vi.spyOn(window,'confirm').mockReturnValue(false)
+  api.request.mockResolvedValueOnce({unlocked:false,price:10});api.confirm.mockResolvedValue(false)
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(false);expect(api.request).toHaveBeenCalledOnce();expect(click).not.toHaveBeenCalled()
   api.request.mockResolvedValueOnce({unlocked:false,price:10}).mockRejectedValueOnce(new ApiError('积分不足',400,'INSUFFICIENT_CREDITS'))
-  vi.spyOn(window,'confirm').mockReturnValue(true);vi.spyOn(window,'alert').mockImplementation(()=>{})
+  api.confirm.mockResolvedValue(true);vi.spyOn(window,'alert').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(false);expect(click).not.toHaveBeenCalled()
  })
  it('offers login for guest and never downloads',async()=>{
@@ -65,17 +68,17 @@ describe('download unlock',()=>{
  })
  it('quotes one recording at 19 credits before submitting the unlock', async()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:19,perAudio:true})
-  const confirm=vi.spyOn(window,'confirm').mockReturnValue(false)
+  const confirm=api.confirm.mockResolvedValue(false)
   expect(await downloadSong('path','/song','song.mp3')).toBe(false)
-  expect(confirm.mock.calls[0]?.[0]).toContain('19')
-  expect(confirm.mock.calls[0]?.[0]).toContain('音频版本')
+  expect(confirm.mock.calls[0]?.[0].message).toContain('19')
+  expect(confirm.mock.calls[0]?.[0].message).toContain('音频版本')
   expect(api.request).toHaveBeenCalledTimes(1)
  })
  it.each([0,408,502])('recovers a committed unlock after an uncertain POST outcome (%i)',async status=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:15})
    .mockRejectedValueOnce(new ApiError('connection lost',status))
    .mockResolvedValueOnce({unlocked:true,price:15})
-  vi.spyOn(window,'confirm').mockReturnValue(true)
+  api.confirm.mockResolvedValue(true)
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(true)
   expect(api.request.mock.calls.filter(([,method])=>method==='POST')).toHaveLength(1)
@@ -89,7 +92,7 @@ describe('download unlock',()=>{
    .mockResolvedValueOnce({unlocked:false,price:15})
    .mockRejectedValueOnce(new ApiError('status unavailable',502))
    .mockResolvedValueOnce({unlocked:true,price:15})
-  vi.spyOn(window,'confirm').mockReturnValue(true)
+  api.confirm.mockResolvedValue(true)
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   const pending=downloadSong('path','/song','song.mp3')
   await vi.advanceTimersByTimeAsync(1)
@@ -104,7 +107,7 @@ describe('download unlock',()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:15})
    .mockRejectedValueOnce(new ApiError('timeout',408))
    .mockResolvedValue({unlocked:false,price:15})
-  vi.spyOn(window,'confirm').mockReturnValue(true)
+  api.confirm.mockResolvedValue(true)
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   const pending=downloadSong('path','/song','song.mp3')
   await vi.runAllTimersAsync()
@@ -116,19 +119,52 @@ describe('download unlock',()=>{
  })
  it('coalesces repeated clicks into one confirmation, unlock and file request',async()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockResolvedValueOnce({unlocked:true,price:15})
-  vi.spyOn(window,'confirm').mockReturnValue(true)
+  api.confirm.mockResolvedValue(true)
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await Promise.all([downloadSong('path','/song','song.mp3'),downloadSong('path','/song','song.mp3')])).toEqual([true,true])
-  expect(window.confirm).toHaveBeenCalledOnce();expect(click).toHaveBeenCalledOnce()
+  expect(api.confirm).toHaveBeenCalledOnce();expect(click).toHaveBeenCalledOnce()
   expect(api.request.mock.calls.filter(([,method])=>method==='POST')).toHaveLength(1)
  })
  it('does not continue downloading into a different signed-in account',async()=>{
   api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockImplementationOnce(async()=>{
    api.owner.mockReturnValue('other-creator');return {unlocked:true,price:15}
   })
-  vi.spyOn(window,'confirm').mockReturnValue(true)
+  api.confirm.mockResolvedValue(true)
   const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
   expect(await downloadSong('path','/song','song.mp3')).toBe(false)
   expect(click).not.toHaveBeenCalled();expect(window.alert).toHaveBeenCalledWith('账号已切换，请重新下载。')
+ })
+ it('stops before a paid unlock when download links are not configured',async()=>{
+  api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockResolvedValueOnce({available:false})
+  expect(await downloadSong('app/works/w/audio/a/download','/song','song.mp3',true)).toBe(false)
+  expect(api.confirm).not.toHaveBeenCalled()
+  expect(api.request.mock.calls.some(([,method])=>method==='POST')).toBe(false)
+ })
+ it('can renew a failed handoff without repeating a committed charge',async()=>{
+  api.confirm.mockResolvedValue(true)
+  api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockResolvedValueOnce({available:true})
+   .mockResolvedValueOnce({unlocked:true}).mockRejectedValueOnce(new ApiError('link failed',502))
+   .mockResolvedValueOnce({unlocked:true,price:0}).mockResolvedValueOnce({available:true})
+   .mockResolvedValueOnce({path:'/api/public/download-links/p.'+'a'.repeat(43)})
+  expect(await downloadSong('app/works/w/audio/a/download','/song','song.mp3',true)).toBe(false)
+  expect(await downloadSong('app/works/w/audio/a/download','/song','song.mp3',true)).toBe(true)
+  expect(api.confirm).toHaveBeenCalledOnce()
+  expect(api.request.mock.calls.filter(([path,method])=>path.endsWith('/download')&&method==='POST')).toHaveLength(1)
+  const {closeBrowserDownloadHelp}=await import('../src/shared/browser-download');closeBrowserDownloadHelp()
+ })
+ it('coalesces embedded-browser double clicks and never uses native confirm',async()=>{
+  api.confirm.mockResolvedValue(true)
+  api.request.mockResolvedValueOnce({unlocked:false,price:15}).mockResolvedValueOnce({available:true})
+   .mockResolvedValueOnce({unlocked:true}).mockResolvedValueOnce({path:'/api/public/download-links/p.'+'a'.repeat(43)})
+  expect(await Promise.all([downloadSong('app/works/w/audio/a/download','/song','song.mp3',true),downloadSong('app/works/w/audio/a/download','/song','song.mp3',true)])).toEqual([true,true])
+  expect(api.confirm).toHaveBeenCalledOnce();expect(window.confirm).not.toHaveBeenCalled()
+  expect(api.request.mock.calls.filter(([path,method])=>path.endsWith('/download')&&method==='POST')).toHaveLength(1)
+  const {closeBrowserDownloadHelp}=await import('../src/shared/browser-download');closeBrowserDownloadHelp()
+ })
+ it('does not expose a minted link after switching accounts',async()=>{
+  api.request.mockResolvedValueOnce({unlocked:true,price:0}).mockResolvedValueOnce({available:true})
+   .mockImplementationOnce(async()=>{api.owner.mockReturnValue('other');return {path:'/api/public/download-links/p.'+'a'.repeat(43)}})
+  expect(await downloadSong('app/works/w/audio/a/download','/song','song.mp3',true)).toBe(false)
+  const {browserDownloadOpen}=await import('../src/shared/browser-download');expect(browserDownloadOpen.value).toBe(false)
  })
 })

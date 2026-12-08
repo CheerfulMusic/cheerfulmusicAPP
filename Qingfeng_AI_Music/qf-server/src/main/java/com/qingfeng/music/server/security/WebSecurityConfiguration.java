@@ -95,6 +95,8 @@ public class WebSecurityConfiguration {
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/public/invite/status", "/api/public/summit/status", "/api/public/summit/artists").permitAll()
                 .requestMatchers(HttpMethod.HEAD, "/api/public/summit/artists").permitAll()
                 .requestMatchers(org.springframework.http.HttpMethod.POST,"/api/public/invite/enter", "/api/public/summit/scan").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/public/download-links/*", "/api/public/download-links/*/file").permitAll()
+                .requestMatchers(HttpMethod.HEAD, "/api/public/download-links/*", "/api/public/download-links/*/file").permitAll()
                 .requestMatchers(HttpMethod.GET, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.HEAD, SPA_PAGES).permitAll()
                 .requestMatchers(HttpMethod.GET, SEO_PAGES).permitAll()
