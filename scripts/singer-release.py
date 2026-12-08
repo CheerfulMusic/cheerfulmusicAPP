@@ -505,7 +505,9 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         checked_file(folder / name, plan[key])
         subprocess.run([sys.executable, '-B', str(folder / name)], cwd=folder, check=True, timeout=900,
                        env=dict(os.environ, QF_RELEASE_COMMIT=plan['sourceCommit'], QF_LOCK_OWNER=token,
-                                QF_JAR_SHA256=plan['jarSha256'], QF_RELEASE_REF=plan.get('candidateRef', MAIN_RELEASE_REF)))
+                                QF_JAR_SHA256=plan['jarSha256'], QF_RELEASE_REF=MAIN_RELEASE_REF,
+                                QF_RELEASE_MAIN_MODE='ancestor' if 'operatorCommit' in plan else 'tip',
+                                QF_RELEASE_OPERATOR_COMMIT=plan.get('operatorCommit', plan['sourceCommit'])))
     if phase in ALB_STEPS:
         verb, node = ALB_STEPS[phase]
         alb = Path(plan['albController'])
@@ -639,43 +641,46 @@ OPERATOR_FILES = ('singer-release.py', 'release_mutex.py', 'release_gate.py', 's
                   'singer_readonly_canary.py', 'release_profile.py')
 
 
-def release_identity(plan, commit):
-    if 'candidateRef' not in plan and 'operatorCommit' not in plan:
-        return MAIN_RELEASE_REF, commit
-    ref = 'refs/tags/singer-production-' + commit
+def approved_operator(plan, commit):
+    if 'operatorCommit' not in plan:
+        return commit
     operator = plan.get('operatorCommit')
-    if (plan.get('candidateRef') != ref or not isinstance(operator, str) or not re.fullmatch('[0-9a-f]{40}', operator)
+    if (not isinstance(operator, str) or not re.fullmatch('[0-9a-f]{40}', operator)
             or not isinstance(plan.get('productionCommit'), str) or not re.fullmatch('[0-9a-f]{40}', plan['productionCommit'])
             or plan.get('releaseMode') not in LEVELS):
-        raise ValueError('An independent release requires its exact candidate tag and a pinned operator commit')
-    return ref, operator
+        raise ValueError('An independent release requires pinned candidate, production and operator commits')
+    return operator
 
 
-def verify_remote_candidate(repo, ref, commit):
-    expected = commit + '\t' + ref
+def verify_remote_main(repo, commit, operator=None):
     try:
-        advertised = git(repo, 'ls-remote', '--exit-code', '--refs', 'origin', ref)
+        advertised = git(repo, 'ls-remote', '--exit-code', '--refs', 'origin', MAIN_RELEASE_REF)
     except RuntimeError as error:
-        raise RuntimeError('Cannot verify the approved remote release reference') from error
-    if advertised != expected:
-        raise RuntimeError('Approved remote release reference moved. Stop and reconcile the window.')
+        raise RuntimeError('Cannot verify remote main') from error
+    main, _, ref = advertised.partition('\t')
+    if ref != MAIN_RELEASE_REF or not re.fullmatch('[0-9a-f]{40}', main):
+        raise RuntimeError('Cannot verify remote main')
+    if operator is None:
+        if main != commit:
+            raise RuntimeError('Remote main differs from the verified candidate')
+        return
+    try:
+        git(repo, '--no-replace-objects', 'cat-file', '-e', main + '^{commit}')
+    except RuntimeError:
+        git(repo, 'fetch', '--no-tags', 'origin', MAIN_RELEASE_REF)
+    for approved in (commit, operator):
+        try:
+            git(repo, '--no-replace-objects', 'merge-base', '--is-ancestor', approved, main)
+        except RuntimeError as error:
+            raise ValueError('Independent candidate and operator commits must be integrated into origin/main') from error
 
 
 def verify_operator(repo, commit, plan, action):
-    ref, operator = release_identity(plan, commit)
-    publishing = action in ('deploy', 'prestage')
-    independent = ref != MAIN_RELEASE_REF
+    operator = approved_operator(plan, commit)
+    independent = 'operatorCommit' in plan
     git_object_args = ('--no-replace-objects',) if independent else ()
-    if publishing and independent:
-        # Verify the currently advertised main, independent of the checkout's fetch configuration.
-        git(repo, 'fetch', 'origin', '+' + MAIN_RELEASE_REF + ':refs/remotes/origin/main')
-        main = git(repo, *git_object_args, 'rev-parse', 'refs/remotes/origin/main')
-        verify_remote_candidate(repo, MAIN_RELEASE_REF, main)
-        for approved in (operator, commit):
-            try:
-                git(repo, *git_object_args, 'merge-base', '--is-ancestor', approved, main)
-            except RuntimeError as error:
-                raise ValueError('Independent candidate and operator commits must be integrated into origin/main') from error
+    if action in ('deploy', 'prestage'):
+        verify_remote_main(repo, commit, operator if independent else None)
     names = (*OPERATOR_FILES, 'singer_login_canary.py') if readonly_canary.mode(plan) == readonly_canary.LOGIN else OPERATOR_FILES
     for name in names:
         script = Path(__file__).with_name(name)
@@ -683,14 +688,7 @@ def verify_operator(repo, commit, plan, action):
         mode = '--no-filters' if independent else '--path=scripts/' + name
         if git(repo, 'hash-object', mode, str(script)) != expected:
             raise ValueError('Operator code differs from the approved commit: ' + name)
-    if publishing:
-        if ref == MAIN_RELEASE_REF:
-            git(repo, 'fetch', '--all')
-            if git(repo, 'rev-parse', 'refs/remotes/origin/main') != commit:
-                raise ValueError('Fetched origin/main differs from verified candidate')
-        else:
-            verify_remote_candidate(repo, ref, commit)
-    return ref
+    return operator
 
 
 def run(args):
@@ -761,7 +759,7 @@ def run(args):
     repo = args.repo.resolve(strict=True)
     if git(repo, 'rev-parse', commit + '^{commit}') != commit:
         raise ValueError('Candidate unavailable in operator repository')
-    ref = verify_operator(repo, commit, plan, args.action)
+    operator = verify_operator(repo, commit, plan, args.action)
     if args.action in ('deploy', 'prestage'):
         if 'productionCommit' in plan or 'releaseMode' in plan:
             requested = plan['releaseMode']
@@ -793,7 +791,7 @@ def run(args):
             if owner(repo) != token:
                 raise RuntimeError('Production lock lost')
             if args.action in ('deploy', 'prestage'):
-                verify_remote_candidate(repo, ref, commit)
+                verify_remote_main(repo, commit, operator if 'operatorCommit' in plan else None)
             if digest(args.plan) != args.plan_sha256:
                 raise RuntimeError('Release inputs changed during execution')
             print(args.action, phase, flush=True)
@@ -813,8 +811,8 @@ def run(args):
             finally:
                 print(json.dumps({'phaseTiming': phase, 'status': 'PASS' if passed else 'FAIL',
                                   'seconds': round(time.monotonic() - started, 3),
-                                  'owner': token, 'sourceCommit': commit, 'releaseRef': ref,
-                                  'operatorCommit': plan.get('operatorCommit', commit)}), flush=True)
+                                  'owner': token, 'sourceCommit': commit, 'releaseRef': MAIN_RELEASE_REF,
+                                  'operatorCommit': operator}), flush=True)
 
 
 if __name__ == '__main__':

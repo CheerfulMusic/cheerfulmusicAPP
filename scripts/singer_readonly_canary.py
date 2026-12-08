@@ -130,10 +130,9 @@ def verify_plan(folder, plan):
         verify_login_window(plan)
         require(plan.get('releaseMode') == 'strict' and is_count(plan.get('canaryMaxCredits'), 0),
                 'login canary requires strict release and zero credits')
-        require(plan.get('candidateRef') == 'refs/tags/singer-production-' + plan['sourceCommit']
-                and isinstance(plan.get('operatorCommit'), str)
+        require(isinstance(plan.get('operatorCommit'), str)
                 and re.fullmatch(r'[0-9a-f]{40}', plan['operatorCommit']),
-                'login canary requires an independently pinned production reference')
+                'login canary requires a pinned release operator')
         require(type(plan.get('localGoogleEnabled')) is bool, 'local Google scope must be explicit')
         require(is_login_asset(plan.get('loginCanaryAsset')), 'invalid pinned login asset')
         require(str(uuid.UUID(plan['canaryRequestId'])) == plan['canaryRequestId'], 'invalid request ID')

@@ -18,12 +18,9 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 ## 独立发布已验收的候选
 
-主分支继续推进时，用户可以单独批准现有候选制品的独立窗口。此路径保留候选 JAR、该制品的验收回执和回退证据。窗口计划额外固定 `candidateRef`、`operatorCommit`、`productionCommit` 和 `releaseMode`。操作者使用独立、干净的控制器工作树执行；开始预布置或部署时，`operatorCommit` 和候选提交都必须已合入可信的远端 `main`。控制器按批准的操作者提交核对自身及协作模块的原始文件摘要，候选仍由包内源码提交和制品合同摘要校验。
+主分支继续推进时，可按本次上线授权发布固定的已验收候选。窗口计划记录完整的 `sourceCommit`、`operatorCommit`、`productionCommit` 和 `releaseMode`，并固定制品与回退证据。控制器核对发布代码的原始文件摘要、包内的源码提交和制品合同摘要。
 
-- 仓库管理员先启用标签规则集，保护 `singer-production-*`，限制谁可创建，并对更新、删除设置独立的保护规则。更新和删除保护不给日常发布账号绕过权限。创建标签前，从 GitHub 核验两类规则均已生效。
-- 只创建轻量标签 `refs/tags/singer-production-<候选完整 SHA>`，直接指向该候选提交。签发后的计划需绑定这个完整引用和精确的操作者提交。照常使用获批的计划摘要运行协调器。
-- 预布置和部署先核对远端标签，持有原生产锁后在每阶段前再次核对。审批过的上传钩子使用 `QF_RELEASE_REF` 做同一检查。标签异常时停止推进，保留锁及现场回执。回退使用原窗口固定的操作者身份、回退证据和互斥锁。
-- 默认窗口沿用 `origin/main` 精确校验。标签保护和独立窗口批准由项目发布流程确认，配置完成后再创建正式标签。
+默认窗口固定当前远端 `main` 的分支头。单独固定的候选和发布器提交可以是远端 `main` 的祖先。取得全局生产锁后，控制器在每个预布置和部署阶段前重新核对。窗口上传钩子取用 `QF_RELEASE_REF`（`refs/heads/main`）、`QF_RELEASE_MAIN_MODE`（`tip` 或 `ancestor`）、`QF_RELEASE_COMMIT`、`QF_RELEASE_OPERATOR_COMMIT` 和 `QF_LOCK_OWNER`，执行对应的提交及锁核验。回退沿用原窗口固定的发布器、回退制品和互斥锁。
 
 ## 窗口交接
 

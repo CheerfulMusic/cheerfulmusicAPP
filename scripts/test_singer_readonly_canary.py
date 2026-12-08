@@ -149,7 +149,7 @@ class ReadOnlyReleaseTest(unittest.TestCase):
 
     def test_strict_login_plan_needs_exact_isolated_auth_evidence(self):
         plan = dict(self.plan, publicCanaryMode=check.LOGIN, releaseMode='strict',
-                    operatorCommit='a' * 40, candidateRef='refs/tags/singer-production-' + self.plan['sourceCommit'],
+                    operatorCommit='a' * 40,
                     localGoogleEnabled=False, loginCanaryAsset=dict(path='/assets/main.js', sha256='e'*64),
                     writerGuardMode='registered-v87', observedSchemaVersion='87', requiresExclusiveDdl=False,
                     generationNewRequests=True, selfHostedOwnerBaselineSha256='b'*64,
@@ -163,7 +163,7 @@ class ReadOnlyReleaseTest(unittest.TestCase):
         self.proof('loginAcceptanceEvidence', fields)
         plan.update({k: self.plan[k] for k in ('loginAcceptanceEvidencePath', 'loginAcceptanceEvidenceSha256')})
         check.verify_plan(self.window, plan)
-        for field, invalid in (('releaseMode', 'standard'), ('candidateRef', 'refs/heads/main'),
+        for field, invalid in (('releaseMode', 'standard'), ('operatorCommit', 'refs/heads/main'),
                                ('canaryMaxCredits', False), ('localGoogleEnabled', None)):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 check.verify_plan(self.window, {**plan, field: invalid})
