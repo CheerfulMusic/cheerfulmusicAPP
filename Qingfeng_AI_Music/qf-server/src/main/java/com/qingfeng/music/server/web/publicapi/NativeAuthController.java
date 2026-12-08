@@ -521,7 +521,7 @@ public class NativeAuthController {
         if(Set.of("user.email_already_in_use","user.phone_already_in_use").contains(error.code()))return new Failure(409,"LOGIN_ACCOUNT_EXISTS","该账号已注册，请登录或找回密码");
         if(error.status()==429||error.code().contains("attempts"))return limited();
         if(error.code().startsWith("password.")||error.code().contains("password_policy")||error.code().contains("same_password"))return new Failure(400,"LOGIN_PASSWORD_REJECTED","密码不符合要求，请尝试其他密码");
-        if(code&&Set.of("session.not_found","session.verification_failed","session.verification_session_not_found").contains(error.code()))return expired();
+        if(code&&Set.of("session.not_found","session.verification_failed","session.verification_session_not_found","session.invalid_credentials").contains(error.code()))return expired();
         if(code&&!error.code().startsWith("verification_code."))return unavailable();
         return new Failure(code?400:401,code?"LOGIN_CODE_INVALID":"LOGIN_INVALID_CREDENTIALS",code?"验证码无效或操作未完成，请检查后重试":"邮箱或密码不正确，请重试");
     }
