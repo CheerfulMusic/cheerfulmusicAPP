@@ -43,6 +43,9 @@ public final class NativeLoginRateLimiter {
             rules.add(new Rule("cooldown:" + person, 1, 60_000));
             rules.add(new Rule("global-minute", policy.sendGlobalPerMinute(), 60_000));
             rules.add(new Rule("global-hour", policy.sendGlobalPerHour(), 3_600_000));
+            if (policy.sendGlobalPerDay() > 0) {
+                rules.add(new Rule("global-day", policy.sendGlobalPerDay(), 86_400_000));
+            }
         }
         reserve(rules);
     }

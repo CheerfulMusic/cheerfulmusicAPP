@@ -127,7 +127,7 @@ class GoogleExistingAccountLinkTest {
         when(cloud.lookup(fresh,false)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
         when(local.lookup(fresh)).thenReturn(LogtoAccountRouter.Lookup.complete(Set.of()));
         var enrollment=mock(NewRegistrationRollout.class);
-        when(enrollment.explicitlyAllowedRevision(anyString())).thenReturn("canary-revision","canary-revision",null);
+        when(enrollment.googleAllowedRevision(anyString())).thenReturn("canary-revision","canary-revision",null);
         router.useGoogleRegistrationRollout(enrollment);
         var denied=assertThrows(DomainException.class,()->router.signInWithGoogle(SESSION,BROWSER,GOOGLE,
             fresh.value(),"proof","google-connector"));

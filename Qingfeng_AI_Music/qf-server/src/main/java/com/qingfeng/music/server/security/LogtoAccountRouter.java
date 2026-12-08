@@ -171,7 +171,7 @@ public final class LogtoAccountRouter {
             if(!verifiedMigration)throw failure(Kind.REVIEW);
         }
         Function<String,String> googleAdmission=googleRegistrationRollout==null
-            ? newRegistration : googleRegistrationRollout::explicitlyAllowedRevision;
+            ? newRegistration : googleRegistrationRollout::googleAllowedRevision;
         checkRegistrationAdmission(locator,choice,googleAdmission);
         var flow=localClient.beginGoogle(credential);
         String verification=localClient.verifyGoogle(flow,connectorId,credential);
