@@ -1203,7 +1203,7 @@
         "@GetMapping({\"/artist/{id}\",\"/artist/{id}/albums/{album}\",\"/newyork\",\"/newyork/artists\"})",
         "@GetMapping({\"/discover/songs/{song}/{version}\", \"/en/discover/songs/{song}/{version}\"})",
         "@GetMapping({\"/discover/songs/{*tail}\", \"/en/discover/songs/{*tail}\"})",
-        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
+        "@GetMapping({\"/create\",\"/create/photo\",\"/works\",\"/works/{id}\",\"/account\",\"/account/orders\",\"/account/credits\",\"/profile\",\"/recharge\",\"/analytics\",\"/agent\", \"/distribution\",\"/distribution/mine\",\"/distribution/orders/{order}\",\"/distribution/orders/{order}/apply\"})",
         "@GetMapping(\"/zh/\")",
         "@GetMapping({\"/zh\", \"/zh/index.html\", \"/zh-CN\", \"/zh-CN/\", \"/zh-CN/index.html\"})",
         "@GetMapping({\"/en\", \"/en/\", \"/en/index.html\"})",

@@ -99,12 +99,13 @@ public class CreditHistoryQuery {
         boolean windows=columns.contains("p0_credit_batch.available_from")&&columns.contains("p0_credit_batch.available_until");
         String from=windows?(periods?"COALESCE(b.available_from,p.starts_at)":"b.available_from"):(periods?"p.starts_at":"NULL");
         String until=windows?(periods?"COALESCE(b.available_until,p.ends_at)":"b.available_until"):(periods?"p.ends_at":"NULL");
+        String inactive=windows?"(CASE WHEN b.available_from IS NULL THEN b.status<>'ACTIVE' ELSE b.status<>'TIMED' END)":"b.status<>'ACTIVE'";
         String membership=batches?"""
             WHEN l.entry_type='CREDIT' AND l.reference_id LIKE 'member:%%' AND b.reference IS NOT NULL THEN CASE
-              WHEN b.status NOT IN ('ACTIVE','TIMED') OR b.held>0 %s THEN 'UNAVAILABLE'
+              WHEN %s OR b.held>0 %s THEN 'UNAVAILABLE'
               WHEN %s<=CURRENT_TIMESTAMP(6) THEN 'EXPIRED'
               WHEN %s>CURRENT_TIMESTAMP(6) THEN 'SCHEDULED' ELSE 'ACTIVE' END
-            """.formatted(periods?"OR (b.source_type IN ('TOPUP','UPGRADE') AND EXISTS (SELECT 1 FROM p0_credit_batch parent WHERE parent.owner_id=b.owner_id AND parent.membership_period_ref=b.membership_period_ref AND parent.source_type='MONTHLY' AND parent.status='UNFUNDED'))":"",until,from):"";
+            """.formatted(inactive,periods?"OR (b.source_type IN ('TOPUP','UPGRADE') AND EXISTS (SELECT 1 FROM p0_credit_batch parent WHERE parent.owner_id=b.owner_id AND parent.membership_period_ref=b.membership_period_ref AND parent.source_type='MONTHLY' AND parent.status='UNFUNDED'))":"",until,from):"";
         String join=batches?"LEFT JOIN p0_credit_batch b ON b.owner_id=l.owner_id AND b.reference=l.reference_id ":"";
         if(periods)join+="LEFT JOIN membership_period p ON p.invoice_ref=b.membership_period_ref AND p.owner_id=b.owner_id ";
         var sql=new HashMap<Boolean,String>();

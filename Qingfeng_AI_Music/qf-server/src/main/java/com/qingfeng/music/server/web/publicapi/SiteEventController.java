@@ -43,12 +43,12 @@ public class SiteEventController {
     private static final Set<String> ROUTE_NAMES = Set.of(
             "help", "native-listen", "home", "music-event", "summit-artists", "studio", "photo-studio",
             "agent", "works", "work-detail", "distribution", "distribution-list", "distribution-detail",
-            "distribution-apply", "gift", "identity", "account-orders", "artist-profile", "artist-home",
+            "distribution-apply", "gift", "identity", "account-orders", "credit-history", "artist-profile", "artist-home",
             "artist-album", "discover", "discover-song", "recharge", "analytics", "not-found", "unknown");
     private static final Set<String> STATIC_PAGES = Set.of(
             "/", "/en", "/zh", "/zh-CN", "/home", "/help", "/newyork", "/newyork/artists",
             "/create", "/create/photo", "/agent", "/works", "/distribution", "/distribution/mine",
-            "/account", "/account/orders", "/profile", "/discover", "/en/discover",
+            "/account", "/account/orders", "/account/credits", "/profile", "/discover", "/en/discover",
             "/legal/terms", "/legal/privacy", "/recharge", "/analytics", "/listen");
     private static final Map<Pattern, String> DYNAMIC_PAGES = Map.of(
             Pattern.compile("/gift/[^/]+"), "/gift/:token",

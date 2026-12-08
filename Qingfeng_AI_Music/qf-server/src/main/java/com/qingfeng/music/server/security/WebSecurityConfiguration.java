@@ -43,7 +43,7 @@ public class WebSecurityConfiguration {
 
     private static final String[] SPA_PAGES = {
             "/", "/index.html", "/create", "/create/photo", "/works", "/works/*",
-            "/account", "/account/orders", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
+            "/account", "/account/orders", "/account/credits", "/profile", "/artist/*", "/artist/*/albums/*", "/discover/songs/**", "/en/discover/songs/**",
             "/recharge", "/analytics", "/agent", "/distribution", "/distribution/mine",
             "/distribution/orders/*", "/distribution/orders/*/apply", "/newyork", "/newyork/artists"
     };

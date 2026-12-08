@@ -91,6 +91,16 @@ class CreditHistoryRegressionTest {
         var hidden=query.list(owner,from,to,"CONSUMPTION","VIDEO","ALL",0).items().get(0);
         assertNull(hidden.workId());assertEquals("RECORDED",hidden.status());
     }
+    @Test void membershipHistoryWorksBeforeV84AndRespectsHeldCredits(){
+        db.execute("CREATE TABLE p0_credit_batch(reference VARCHAR(160),owner_id VARCHAR(36),source_type VARCHAR(24),membership_period_ref VARCHAR(160),status VARCHAR(16),held BIGINT)");
+        db.execute("CREATE TABLE membership_period(invoice_ref VARCHAR(160),owner_id VARCHAR(36),starts_at TIMESTAMP(6),ends_at TIMESTAMP(6))");
+        db.update("INSERT INTO membership_period VALUES('legacy',?,?,?)",owner,Timestamp.from(now.minusSeconds(60)),Timestamp.from(now.plusSeconds(86400)));
+        entry("CREDIT","member:legacy",100,now);
+        db.update("INSERT INTO p0_credit_batch VALUES('member:legacy',?,'MONTHLY','legacy','ACTIVE',0)",owner);
+        var active=read("ALL").items().get(0);assertEquals("ACTIVE",active.status());assertNotNull(active.availableUntil());
+        db.update("UPDATE p0_credit_batch SET held=50");assertEquals("UNAVAILABLE",read("ALL").items().get(0).status());
+        assertEquals(123,read("ALL").balance());
+    }
     @Test void cursorPagesSurviveNewChargesAndTimestampTiesAndRejectAnotherOwnersCursor(){
         for(int i=0;i<32;i++)entry("DEBIT","unknown:"+String.format("%02d",i),-1,now.minusSeconds(10));
         var first=read("CONSUMPTION");assertNotNull(first.nextCursor());
