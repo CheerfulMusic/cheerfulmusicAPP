@@ -118,3 +118,13 @@ python3 scripts/release_profile.py --live "$LIVE_SHA" --candidate "$CANDIDATE_SH
 快速及标准窗口可选用 `publicCanaryMode: release-smoke`。官网探针须验证公开页面和候选静态资源，节点须见证同一次请求并报告零业务写入。标准窗口在隔离环境覆盖受影响功能。严格窗口按涉及模块验收，并保留对应的生产前置与回退要求。
 
 各阶段输出 `phaseTiming`，含提交、锁、耗时和状态。构建日志单独记录耗时。复用时用制品合同校验提交和 JAR 摘要，同一候选的同一个包分发给 A/B。测试结果只有在测试环境、工具链和测试输入均一致时才可复用。
+
+## 认证专用严格窗口
+
+仅在候选差异属于登录代码和配套文件、数据库结构不变时，使用 `publicCanaryMode: read-only-login`。保留 `strict` 备份、还原证明、发布锁、受保护候选标签、发布前置检查及逐台切换。
+
+窗口计划固定 `canaryMaxCredits: 0`、独立发布标签和操作者提交，并明确 `localGoogleEnabled`。将同一候选源码和 JAR 的隔离登录验收报告放入发布目录的 `evidence/`，在计划固定 `loginAcceptanceEvidencePath` 及 `loginAcceptanceEvidenceSha256`。验收报告为 `environment: isolated`，以 `testLogPath` 和 `testLogSha256` 固定同在 `evidence/` 的真实测试日志，并登记校验器要求的九项结果。只登记实际执行并通过的场景。将官方首页实际引用的候选构建资源路径及 SHA-256 写入 `loginCanaryAsset`。
+
+窗口的 `public-canary.py` 通过协调器提供的 `QF_LOGIN_CANARY_RUNNER` 调用已核对版本的脚本，传入 `WINDOW AFFINITY_FILE`。使用窗口内选定的 A 节点匿名 `SERVERID` 文件，权限需为 0600。探针只访问 HTTPS 和 GET，无真实验证码或 Google 授权写入。A 节点验收报文须核对实际打开的候选 JAR、见证同一请求 ID 的 `begin`、`google`、`hosted`、`protected`、`end`，分别核对官网原生邮箱状态、Google 状态、Cloud 托管状态、受保护积分入口和原生邮箱状态。见证以官方请求及其上游状态为依据。A 和 B 的版本验收报文分别核对共享登录状态、Cloud 分流、自建邮件能力、Google 配置以及 Redis 实际注册比例为 0。
+
+A/B 上线后按授权的测试账号手工完成真实验证码及 Google 授权，独立核对身份归属和幂等后再改变注册比例。首次向新用户开放后，暂停注册须保留支持自建用户继续登录的版本；旧制品回退需要具备同等能力的兼容路径。

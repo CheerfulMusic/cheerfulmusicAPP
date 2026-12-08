@@ -442,6 +442,8 @@ def public_canary(folder, plan, token):
     start = dt.datetime.now(dt.timezone.utc)
     env = dict(os.environ, QF_RELEASE_COMMIT=plan['sourceCommit'], QF_JAR_SHA256=plan['jarSha256'],
                QF_LOCK_OWNER=token, QF_RELEASE_NODE='A')
+    if readonly_canary.mode(plan) == readonly_canary.LOGIN:
+        env['QF_LOGIN_CANARY_RUNNER'] = str(Path(__file__).with_name('singer_login_canary.py').resolve())
     output = subprocess.check_output([sys.executable, '-B', str(runner)], cwd=folder, env=env,
                                      timeout=1200, text=True)
     receipt = json.loads(output.strip().splitlines()[-1])
@@ -462,6 +464,9 @@ def public_canary(folder, plan, token):
         raise RuntimeError('Public A canary purchase policy differs from the release plan')
     if mode == readonly_canary.SMOKE:
         readonly_canary.verify_smoke(plan, receipt)
+        return receipt
+    if mode == readonly_canary.LOGIN:
+        readonly_canary.verify_login_receipt(plan, receipt)
         return receipt
     if mode == readonly_canary.MODE:
         readonly_canary.verify_receipt(plan, receipt, ended)
@@ -559,6 +564,10 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         if canary and (observations.get('requestId') != canary['requestId']
                        or observations.get('matchedOnCandidateA') is not True):
             raise RuntimeError('Official request was not witnessed by the candidate on A')
+        if phase in ('verify-a', 'verify-b') and readonly_canary.mode(plan) == readonly_canary.LOGIN:
+            readonly_canary.verify_login_runtime(plan, observations)
+        if canary and readonly_canary.mode(plan) == readonly_canary.LOGIN:
+            readonly_canary.verify_login_node(plan, observations)
         if canary and readonly_canary.mode(plan) == readonly_canary.MODE:
             readonly_canary.verify_node(observations, canary)
         if canary and readonly_canary.mode(plan) == readonly_canary.SMOKE:
@@ -628,7 +637,8 @@ def verify_operator(repo, commit, plan, action):
                 git(repo, *git_object_args, 'merge-base', '--is-ancestor', approved, main)
             except RuntimeError as error:
                 raise ValueError('Independent candidate and operator commits must be integrated into origin/main') from error
-    for name in OPERATOR_FILES:
+    names = (*OPERATOR_FILES, 'singer_login_canary.py') if readonly_canary.mode(plan) == readonly_canary.LOGIN else OPERATOR_FILES
+    for name in names:
         script = Path(__file__).with_name(name)
         expected = git(repo, *git_object_args, 'rev-parse', operator + ':scripts/' + name)
         mode = '--no-filters' if independent else '--path=scripts/' + name
@@ -709,6 +719,8 @@ def run(args):
         if 'productionCommit' in plan or 'releaseMode' in plan:
             requested = plan['releaseMode']
             classification = profile(repo, plan['productionCommit'], commit)
+            if readonly_canary.mode(plan) == readonly_canary.LOGIN:
+                readonly_canary.verify_login_artifact_scope(classification)
             if requested not in LEVELS or LEVELS.index(requested) < LEVELS.index(classification['mode']):
                 raise ValueError('Approved release mode is below the calculated minimum')
             previous = inspect_artifact(pkg / 'rollback-app.jar')

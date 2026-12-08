@@ -2,6 +2,7 @@
 import copy
 import datetime as dt
 import hashlib
+from email.message import Message
 import importlib.util
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
+import singer_login_canary as probe
 import singer_readonly_canary as check
 
 spec = importlib.util.spec_from_file_location('singer_release', Path(__file__).with_name('singer-release.py'))
@@ -143,6 +145,98 @@ class ReadOnlyReleaseTest(unittest.TestCase):
         for key, value in (('witnessedPhases',['begin']), ('creditDebits',1), ('catalogEvidenceSha256','2'*64)):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 check.verify_node({**node, key:value}, self.receipt)
+
+
+    def test_strict_login_plan_needs_exact_isolated_auth_evidence(self):
+        plan = dict(self.plan, publicCanaryMode=check.LOGIN, releaseMode='strict',
+                    operatorCommit='a' * 40, candidateRef='refs/tags/singer-production-' + self.plan['sourceCommit'],
+                    localGoogleEnabled=False, loginCanaryAsset=dict(path='/assets/main.js', sha256='e'*64))
+        log_path = 'evidence/login-tests.log'
+        log = b'isolated auth test output\n'
+        (self.root / log_path).write_bytes(log)
+        fields = dict(environment='isolated', testLogPath=log_path, testLogSha256=hashlib.sha256(log).hexdigest(),
+                      cases=dict.fromkeys(check.LOGIN_CASES, 'PASS'))
+        self.proof('loginAcceptanceEvidence', fields)
+        plan.update({k: self.plan[k] for k in ('loginAcceptanceEvidencePath', 'loginAcceptanceEvidenceSha256')})
+        check.verify_plan(self.window, plan)
+        for field, invalid in (('releaseMode', 'standard'), ('candidateRef', 'refs/heads/main'),
+                               ('canaryMaxCredits', False), ('localGoogleEnabled', None)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check.verify_plan(self.window, {**plan, field: invalid})
+        (self.root / log_path).write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            check.verify_plan(self.window, plan)
+        (self.root / log_path).write_bytes(log)
+        fields['cases']['cloudUnknownCannotRegister'] = 'SKIP'
+        self.proof('loginAcceptanceEvidence', fields)
+        plan['loginAcceptanceEvidenceSha256'] = self.plan['loginAcceptanceEvidenceSha256']
+        with self.assertRaises(ValueError):
+            check.verify_plan(self.window, plan)
+
+    def test_login_scope_excludes_discovery_finance_and_migrations(self):
+        auth = 'Qingfeng_AI_Music/qf-server/src/main/java/com/qingfeng/music/server/security/NewRegistrationRollout.java'
+        classification = dict(changedPaths={auth: 'strict'}, databaseChanges=[])
+        check.verify_login_artifact_scope(classification)
+        for extra in ('Qingfeng_AI_Music_VUE/src/modules/artist/pages/DiscoverPage.vue',
+                      'Qingfeng_AI_Music/qf-server/src/main/java/com/qingfeng/music/server/payments/Payments.java',
+                      'Qingfeng_AI_Music/qf-server/src/main/resources/db/migration/V88__guard.sql'):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                check.verify_login_artifact_scope(dict(classification, changedPaths={auth: 'strict', extra: 'strict'}))
+        with self.assertRaises(ValueError):
+            check.verify_login_artifact_scope(dict(classification, databaseChanges=[auth]))
+
+    def test_strict_login_smoke_requires_witness_runtime_and_zero_writes(self):
+        plan = dict(self.plan, publicCanaryMode=check.LOGIN, localGoogleEnabled=False)
+        no_writes = dict(self.zeros, accountWrites=0, registrationRewardGrants=0, verificationMessagesSent=0)
+        status = dict(status='PASS', authenticated=False, noStore=True)
+        steps = {
+            'publicAccess': dict(status='PASS', httpsStatus=200, candidateAssetsVerified=True),
+            'nativeEmail': dict(status, emailCodeEnabled=True, emailCodePreferred=True),
+            'google': dict(status, enabled=True), 'hostedCloud': dict(status, enabled=True),
+            'authenticationBoundary': dict(status='PASS', protectedStatus=401),
+        }
+        receipt = dict(self.receipt, **no_writes, mode=check.LOGIN, steps=steps)
+        check.verify_login_receipt(plan, receipt)
+        for step, key, invalid in (('nativeEmail', 'emailCodePreferred', False),
+                                   ('hostedCloud', 'enabled', False), ('google', 'noStore', False),
+                                   ('authenticationBoundary', 'protectedStatus', 200)):
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                check.verify_login_receipt(plan, {**receipt, 'steps': {**steps, step: {**steps[step], key: invalid}}})
+        for field in ('accountWrites', 'registrationRewardGrants', 'verificationMessagesSent', 'creditDebits'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check.verify_login_receipt(plan, dict(receipt, **{field: 1}))
+        node = dict(no_writes, canaryMode=check.LOGIN, witnessedPhases=list(check.LOGIN_WITNESSES),
+                    sharedLoginState=True, cloudRouting=True, selfHostedEmailReady=True,
+                    registrationPercentage=0, localGoogleEnabled=False)
+        check.verify_login_node(plan, node)
+        for field, invalid in (('registrationPercentage', 5), ('witnessedPhases', ['begin', 'end']),
+                               ('sharedLoginState', False), ('localGoogleEnabled', True)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check.verify_login_node(plan, {**node, field: invalid})
+
+
+    def test_probe_keeps_public_request_scope_and_witness_order(self):
+        asset_path = '/assets/main.js'
+        asset_body = b'release-asset'
+        html = Message()
+        html['Content-Type'] = 'text/html'
+        api = Message()
+        api['Content-Type'] = 'application/json'
+        api['Cache-Control'] = 'max-age=0, no-store'
+        native = (200, api, json.dumps(dict(authenticated=False, emailCodeEnabled=True, emailCodePreferred=True)).encode())
+        enabled = (200, api, b'{"authenticated":false,"enabled":true}')
+        response = [(200, html, asset_path.encode()), (200, Message(), asset_body),
+                    native, enabled, enabled, (401, api, b''), native]
+        asset = dict(path=asset_path, sha256=hashlib.sha256(asset_body).hexdigest())
+        plan = dict(self.plan, loginCanaryAsset=asset)
+        with patch.object(probe, 'get', side_effect=response) as client:
+            result = probe.observe(plan, 'anonymous-cookie', object())
+        self.assertEqual(set(result), set(check.LOGIN_STEPS))
+        self.assertTrue(result['nativeEmail']['noStore'])
+        self.assertEqual([args.args[3]['rc_phase'] for args in client.call_args_list[2:]], list(check.LOGIN_WITNESSES))
+        self.assertEqual([args.args[1] for args in client.call_args_list], ['/', asset_path, *probe.PROBES.values()])
+        with patch.object(probe, 'get', side_effect=response), self.assertRaises(ValueError):
+            probe.observe(dict(plan, loginCanaryAsset=dict(asset, sha256='f'*64)), 'anonymous-cookie', object())
 
 
 if __name__ == '__main__':
