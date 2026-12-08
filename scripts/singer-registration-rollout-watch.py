@@ -26,7 +26,7 @@ complete = True
 command = ["journalctl", "--quiet", "--no-pager", "--since", "@" + since,
            "--until", "@" + until, "--output=json", "--output-fields=MESSAGE",
            "_SYSTEMD_UNIT=qf-singer-api-prod.service"]
-with subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as journal:
+with subprocess.Popen(command, universal_newlines=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as journal:
     for line in journal.stdout:
         try:
             entry = json.loads(line)
