@@ -118,6 +118,9 @@ class IndependentReleaseTest(unittest.TestCase):
         self.git(self.repo, 'push', '--quiet', 'origin', ':' + self.ref)
         with self.assertRaisesRegex(RuntimeError, 'Cannot verify the approved remote release reference'):
             singer.verify_operator(self.repo, self.candidate, self.plan, 'deploy')
+        origin = Path(self.git(self.repo, 'config', '--get', 'remote.origin.url'))
+        self.git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/unused-fixture')
+        self.git(self.repo, 'push', '--quiet', 'origin', ':refs/heads/main')
         self.assertEqual(singer.verify_operator(self.repo, self.candidate, self.plan, 'rollback'), self.ref)
 
 

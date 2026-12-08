@@ -616,19 +616,21 @@ def verify_remote_candidate(repo, ref, commit):
 def verify_operator(repo, commit, plan, action):
     ref, operator = release_identity(plan, commit)
     publishing = action in ('deploy', 'prestage')
-    if ref != MAIN_RELEASE_REF:
-        # Main vouches for the reviewed coordinator and that the application was integrated.
-        # Tag and operator SHA come from the independently digest-pinned window plan.
-        git(repo, 'fetch', '--all')
+    independent = ref != MAIN_RELEASE_REF
+    git_object_args = ('--no-replace-objects',) if independent else ()
+    if publishing and independent:
+        # Verify the currently advertised main, independent of the checkout's fetch configuration.
+        git(repo, 'fetch', 'origin', '+' + MAIN_RELEASE_REF + ':refs/remotes/origin/main')
+        main = git(repo, *git_object_args, 'rev-parse', 'refs/remotes/origin/main')
+        verify_remote_candidate(repo, MAIN_RELEASE_REF, main)
         for approved in (operator, commit):
             try:
-                git(repo, 'merge-base', '--is-ancestor', approved, 'refs/remotes/origin/main')
+                git(repo, *git_object_args, 'merge-base', '--is-ancestor', approved, main)
             except RuntimeError as error:
                 raise ValueError('Independent candidate and operator commits must be integrated into origin/main') from error
-    independent = ref != MAIN_RELEASE_REF
     for name in OPERATOR_FILES:
         script = Path(__file__).with_name(name)
-        expected = git(repo, 'rev-parse', operator + ':scripts/' + name)
+        expected = git(repo, *git_object_args, 'rev-parse', operator + ':scripts/' + name)
         mode = '--no-filters' if independent else '--path=scripts/' + name
         if git(repo, 'hash-object', mode, str(script)) != expected:
             raise ValueError('Operator code differs from the approved commit: ' + name)
