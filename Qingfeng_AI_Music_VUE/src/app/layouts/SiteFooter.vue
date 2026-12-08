@@ -89,7 +89,7 @@ const legal = [
 
           <section class="footer-cta" :aria-label="t('立即创作你的第一首歌')">
             <p>{{ t('立即创作你的第一首歌') }}</p>
-            <RouterLink class="footer-cta-button" to="/create">{{ t('免费体验') }} <span aria-hidden="true">→</span></RouterLink>
+            <RouterLink class="footer-cta-button" to="/create">{{ t('立即体验') }} <span aria-hidden="true">→</span></RouterLink>
           </section>
         </div>
 

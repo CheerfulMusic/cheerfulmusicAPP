@@ -2621,7 +2621,7 @@ export const english: Record<string, string> = {
   '隐私政策': 'Privacy policy',
   '音乐作品发布与社区规则': 'Publishing & community rules',
   '立即创作你的第一首歌': 'Create your first song today',
-  '免费体验': 'Start for free',
+  '立即体验': 'Try now',
 
   "调整音乐要求": "Adjust music directions",
   "尚未开始音乐生成，你的歌词和设置已保留。": "Music generation has not started. Your lyrics and settings are saved.",
