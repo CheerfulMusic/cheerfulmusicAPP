@@ -55,6 +55,7 @@ public final class SummitLyrics {
             return Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
         }
     }
+    private static final System.Logger LOG = System.getLogger(SummitLyrics.class.getName());
     private static final String PRIMARY_BUDGET_EXPIRED = "LYRICS_PRIMARY_BUDGET_EXPIRED";
     private static final String BYTEPLUS = "byteplus";
     private static final ObjectMapper JSON=new ObjectMapper();
@@ -300,6 +301,7 @@ public final class SummitLyrics {
             }
             if (dispatch.cache()!=null) return new Reply(200,dispatch.cache().body(),dispatch.cache().receipt(),null);
             Reply reply;
+            long sentAt = System.nanoTime();
             try {
                 if (budget==null) reply=network.send();
                 else {
@@ -325,7 +327,8 @@ public final class SummitLyrics {
                     requireRequestTime();
                     throw e;
                 }
-                if (!"LYRICS_PROVIDER_CONNECT_FAILED".equals(e.code())) throw signal(Reason.UNKNOWN,0);
+                if (!"LYRICS_PROVIDER_CONNECT_FAILED".equals(e.code()))
+                    throw uncertain(phase,dispatch,sentAt,e,"LYRICS_PROVIDER_EXECUTION_UNKNOWN");
                 if (seedPrimary()) {
                     rejected(dispatch,"",0,null);
                     throw e;
@@ -334,12 +337,12 @@ public final class SummitLyrics {
                 throw signal(Reason.RETRY,3);
             } catch (HttpTimeoutException timeout) {
                 if (seedPrimary() && unknown(dispatch,null,null)) throw signal(Reason.RETRY,0);
-                throw signal(Reason.UNKNOWN,0);
+                throw uncertain(phase,dispatch,sentAt,timeout,"LYRICS_PROVIDER_TIMEOUT");
             } catch (IOException e) {
-                throw signal(Reason.UNKNOWN,0);
+                throw uncertain(phase,dispatch,sentAt,e,"LYRICS_PROVIDER_NETWORK_ERROR");
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                throw signal(Reason.UNKNOWN,0);
+                throw uncertain(phase,dispatch,sentAt,e,"LYRICS_REQUEST_INTERRUPTED");
             }
             if (reply.statusCode()==200) {
                 saveReceipt(phase,dispatch,reply.body(),reply.receipt());
@@ -347,6 +350,18 @@ public final class SummitLyrics {
                 return reply;
             }
             return handleRejection(phase,dispatch,reply);
+        }
+
+        private LyricsDispatchSignal uncertain(int phase,Dispatch dispatch,long sentAt,Exception error,String code) {
+            // Never include exception messages, response bodies, credentials, or user material.
+            Throwable cause=error;
+            for (int depth=0; depth<8 && cause.getCause()!=null && cause.getCause()!=cause; depth++) cause=cause.getCause();
+            LOG.log(System.Logger.Level.WARNING,
+                "Lyrics call outcome unknown: job={0}, phase={1}, provider={2}, model={3}, attempt={4}, elapsedMs={5}, code={6}, type={7}, causeType={8}",
+                job.id(),phase,route.name(),route.model(),dispatch.key(),
+                Duration.ofNanos(System.nanoTime()-sentAt).toMillis(),code,
+                error.getClass().getSimpleName(),cause.getClass().getSimpleName());
+            return new LyricsDispatchSignal(Reason.UNKNOWN,Duration.ZERO,code);
         }
 
         Dispatch reserveCall(int phase,String hash,long estimate) {
