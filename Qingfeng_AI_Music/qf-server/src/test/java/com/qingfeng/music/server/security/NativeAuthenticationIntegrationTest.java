@@ -58,6 +58,7 @@ class NativeAuthenticationIntegrationTest {
     private static final Queue<Long> VENUE_LOCAL_AUTH=new ConcurrentLinkedQueue<>();
     private static volatile long venueZero;
     private static volatile String unavailableVenueContact="";
+    private static volatile String busyVenueContact;
     private record VenueMigration(String cloudHash,String localHash,String owner) {}
     private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
@@ -188,6 +189,7 @@ class NativeAuthenticationIntegrationTest {
                 """);
             var cloud=new LogtoAccountRouter.Directory(){
                 public LogtoAccountRouter.Lookup lookup(LogtoAccountRouter.Locator contact){
+                    if(contact.value().equals(busyVenueContact))return LogtoAccountRouter.Lookup.busy();
                     trackVenueRequest(VENUE_CLOUD_LOOKUPS);
                     return directoryLookup(contact,USERS);
                 }
@@ -523,6 +525,56 @@ class NativeAuthenticationIntegrationTest {
             assertEquals("LOGIN_REGION_UNAVAILABLE",JSON.readTree(blocked.body()).path("code").asText());
             assertEquals(sent,SENT.get());
         }finally{BRIDGE_PORT=0;}
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void busyDirectoryDoesNotStartTheRecipientSendCooldown() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="busy-before-code@example.test";
+        var browser=venueBrowser(client,address);
+        int sent=SENT.get();
+        busyVenueContact=address;
+        try {
+            var response=capacitySend(client,browser,"POST","/api/public/auth/native/code",
+                Map.of("channel","email","identifier",address,"purpose","sign-in"),null);
+            venueHttp("defer sending while the directory is busy",response,429);
+            assertEquals("LOGIN_DIRECTORY_BUSY",JSON.readTree(response.body()).path("code").asText());
+            assertEquals("2",response.headers().firstValue("Retry-After").orElseThrow());
+            assertEquals(sent,SENT.get());
+        } finally {
+            busyVenueContact=null;
+        }
+        venueCode(client,browser,200);
+        venueCode(client,browser,429);
+        assertEquals(sent+1,SENT.get());
+        venueCheck(client,browser,address,browser.creator,19);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
+    void busyDirectoryKeepsVerifiedCodeAndDoesNotCreateAUser() throws Exception {
+        var client=HttpClient.newHttpClient();
+        String address="busy-directory@example.test";
+        var browser=venueBrowser(client,address);
+        venueCode(client,browser,200);
+        int sent=SENT.get();
+        busyVenueContact=address;
+        try {
+            for(int i=0;i<15;i++){
+                var response=capacitySend(client,browser,"POST","/api/public/auth/native/email/sign-in",
+                    Map.of("email",address,"code","123456"),null);
+                venueHttp("defer verified registration while the directory is busy",response,429);
+                assertEquals("LOGIN_DIRECTORY_BUSY",JSON.readTree(response.body()).path("code").asText());
+                assertEquals("2",response.headers().firstValue("Retry-After").orElseThrow());
+            }
+            assertFalse(VENUE_LOCAL_USERS.contains(address));
+            assertEquals(0,credits.balance(browser.creator));
+        } finally {
+            busyVenueContact=null;
+        }
+        venueCheck(client,browser,address,browser.creator,19);
+        assertEquals(sent,SENT.get());
     }
 
     @Test

@@ -44,6 +44,16 @@ public final class NativeLoginRateLimiter {
             rules.add(new Rule("global-minute", policy.sendGlobalPerMinute(), 60_000));
             rules.add(new Rule("global-hour", policy.sendGlobalPerHour(), 3_600_000));
         }
+        reserve(rules);
+    }
+
+    /** Bound routed requests independently of actual code delivery and verification attempts. */
+    public void acquireRoutedCodeRequest(String ip,boolean sending) {
+        String key = (sending ? "directory-probe-ip:" : "directory-resume-ip:") + hash(ip);
+        reserve(List.of(new Rule(key, sending ? policy.sendIpPerMinute() : policy.verifyIpPerMinute(), 60_000)));
+    }
+
+    private void reserve(List<Rule> rules) {
         if(shared!=null){
             long retry=shared.reserve(rules,MAX_BUCKETS);
             if(retry>0)throw new Limited(retry);

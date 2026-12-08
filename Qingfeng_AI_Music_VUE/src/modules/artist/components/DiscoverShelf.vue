@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { locale, t } from '../../../shared/i18n'
+import { t } from '../../../shared/i18n'
 import { usePlayer } from '../../../shared/player/store'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 import EditorialCounts from '../../../shared/ui/EditorialCounts.vue'
-import NavIcon from '../../../shared/ui/NavIcon.vue'
 import { discoverSongHref } from '../api/discover-song'
 import { useDiscoverCoverFallback, type DiscoverShelfTrack } from '../model/discover-shelves'
 
@@ -15,7 +14,6 @@ const props = defineProps<{
   loading?: boolean
   failed?: boolean
   empty?: string
-  showPlays?: boolean
   expanded?: boolean
   upcoming?: { title: string; cover: string }
   mobileList?: 'latest' | 'ranked'
@@ -30,9 +28,6 @@ const entries = computed(() => {
     ...(props.mobileExtraRows ?? []).filter(row => !visible.has(row.track.audio)).map(row => ({ row, mobileOnly: true })),
   ]
 })
-const formatCount = computed(() => new Intl.NumberFormat(locale.value, {
-  notation: 'compact', maximumFractionDigits: 2, useGrouping: true,
-}))
 
 function isCurrent(row: DiscoverShelfTrack) {
   return player.current?.audio === row.track.audio
@@ -66,13 +61,12 @@ function clock(seconds: number) {
         <span class="track-text">
           <RouterLink v-if="row.song && row.publishedAt" class="track-title" :to="discoverSongHref(row.song)" :title="row.track.title">{{ row.track.title }}</RouterLink>
           <span v-else class="track-title" :title="row.track.title">{{ row.track.title }}</span>
-          <span v-if="row.stageName || (showPlays && row.plays !== undefined)" class="track-meta">
+          <span v-if="row.stageName" class="track-meta">
             <RouterLink v-if="row.stageName && row.artistId" class="track-artist"
               :to="{ name: 'artist-home', params: { id: row.artistId } }">{{ row.stageName }}</RouterLink>
-            <span v-else-if="row.stageName" class="track-artist">{{ row.stageName }}</span>
-            <span v-if="showPlays && row.plays !== undefined" class="track-count"><NavIcon name="play" />{{ formatCount.format(row.plays) }}</span>
+            <span v-else class="track-artist">{{ row.stageName }}</span>
           </span>
-          <EditorialCounts v-if="row.track.editorialCounts" class="track-meta" :counts="row.track.editorialCounts" />
+          <EditorialCounts v-if="row.track.editorialCounts" class="track-meta" :counts="row.track.editorialCounts" hide-plays />
           <span v-if="props.variant === 'compact'" class="track-progress" aria-hidden="true">
             <progress :value="isCurrent(row) ? player.time : 0" :max="(isCurrent(row) && player.duration) || row.durationSeconds || 1" />
             {{ clock(isCurrent(row) ? player.time : 0) }} / {{ isCurrent(row) && player.duration ? clock(player.duration) : row.durationSeconds ? clock(row.durationSeconds) : '—' }}
@@ -147,7 +141,7 @@ a.track-artist:is(:hover, :focus-visible), a.track-title:is(:hover, :focus-visib
   color: white;
   opacity: 0;
 }
-.track-play svg, .track-count svg { width: 12px; height: 12px; }
+.track-play svg { width: 12px; height: 12px; }
 .shelf-track:hover .track-play, .shelf-track-play:focus-visible + .track-art .track-play { opacity: 1; }
 @media (hover: none) {
   .shelf-wide .track-play, .shelf-compact .track-play, .shelf-track.is-playing .track-play { opacity: 1; }
@@ -156,7 +150,6 @@ a.track-artist:is(:hover, :focus-visible), a.track-title:is(:hover, :focus-visib
 .track-title, .track-artist { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-title { font-size: 14px; font-weight: 500; line-height: 1.4; }
 .track-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 3px; color: var(--discover-muted); font-size: 12px; }
-.track-count { display: flex; flex: none; align-items: center; gap: 3px; font-size: 11px; }
 .shelf-compact .shelf-track { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 12px; height: 54px; border-bottom: 1px solid #eef0ee; }
 .shelf-compact .shelf-track-play { inset: 5px auto auto 0; width: 44px; height: 44px; border-radius: 6px; }
 .shelf-compact .track-art { width: 44px; height: 44px; }

@@ -155,13 +155,14 @@ public class NativeAuthController {
         }
         if("migration".equals(purpose)&&canary!=null)throw invalid();
         var routing=routingFor(channel,value);
-        rate(request,value,true);
+        rateRoutedCodeRequest(request,value,true,routing);
         var route=resolve(routing,channel,value,purpose,creator);
         var client=client(routing,route);var caps=client.capabilities();
         if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
         boolean routedRegistration=route!=null&&route.newAccount()&&!"bind".equals(purpose);
         if(routedRegistration&&!("email".equals(channel)?caps.emailRegistration():caps.phoneRegistration()))throw unavailable();
         return withFlow(request,true,routing,slot -> {
+            if(routing!=null)rate(request,value,true);
             String event="register".equals(purpose)||routedRegistration?"Register":"reset".equals(purpose)?"ForgotPassword":"SignIn";
             try{
                 var flow=client.begin(event);
@@ -173,9 +174,11 @@ public class NativeAuthController {
     }
 
     @PostMapping("/register") public ResponseEntity<Map<String,Object>> register(@RequestBody Credentials input,HttpServletRequest request,HttpServletResponse response){
-        String value=email(input.email);password(input.password,true);code(input.code);rate(request,value,false);
-        return withFlow(request,false,routingFor("email",value),slot -> {
-            Pending pending=pending(request,slot,"email",value,"register");var client=client(slot.router,pending.route);
+        String value=email(input.email);password(input.password,true);code(input.code);
+        var routing=routingFor("email",value);
+        rateRoutedCodeRequest(request,value,false,routing);
+        return withFlow(request,false,routing,slot -> {
+            Pending pending=verificationPending(request,slot,"email",value,"register");var client=client(slot.router,pending.route);
             try{
                 if (!pending.codeVerified) {
                     client.verifyCode(pending.flow,"email",value,pending.verification,input.code);
@@ -260,9 +263,11 @@ public class NativeAuthController {
 
     private ResponseEntity<Map<String,Object>> finishCode(String channel,String value,String code,String purpose,
                                                            HttpServletRequest request,HttpServletResponse response){
-        code(code);rate(request,value,false);
-        return withFlow(request,false,routingFor(channel,value),slot -> {
-            Pending pending=pending(request,slot,channel,value,purpose);var client=client(slot.router,pending.route);
+        code(code);
+        var routing=routingFor(channel,value);
+        rateRoutedCodeRequest(request,value,false,routing);
+        return withFlow(request,false,routing,slot -> {
+            Pending pending=verificationPending(request,slot,channel,value,purpose);var client=client(slot.router,pending.route);
             try{
                 if(!pending.codeVerified){
                     client.verifyCode(pending.flow,channel,value,pending.verification,code);
@@ -304,6 +309,14 @@ public class NativeAuthController {
         if(p==null||(p.route==null)!=(slot.router==null)||System.currentTimeMillis()-p.started>600000||!p.creator.equals(creator)||!p.tokenHash.equals(hash(CreatorSessionFilter.token(request)))
             ||!p.channel.equals(channel)||!p.value.equals(value)||!p.purpose.equals(purpose)||p.attempts++>=5){slot.pending=null;throw expired();}
         return p;
+    }
+    private Pending verificationPending(HttpServletRequest request,Slot slot,String channel,String value,String purpose){
+        var pending=pending(request,slot,channel,value,purpose);
+        if(slot.router!=null&&!pending.codeVerified){
+            try { rate(request,value,false); }
+            catch(Failure limited) { pending.attempts--; throw limited; }
+        }
+        return pending;
     }
     private <T> T withFlow(HttpServletRequest request,boolean create,LogtoAccountRouter routing,java.util.function.Function<Slot,T> operation){
         Slot slot=new Slot(routing);
@@ -372,7 +385,8 @@ public class NativeAuthController {
         try{
             if("migration".equals(purpose))return routing.migration(contact,creator);
             if("bind".equals(purpose))return routing.forPhoneBinding(contact,creator);
-            var choice="email".equals(channel)&&"sign-in".equals(purpose)?routing.resolveEmailOtp(contact):routing.resolve(contact);
+            var choice=Set.of("sign-in","register").contains(purpose)
+                ?routing.resolveForCode(contact,"email".equals(channel)&&"sign-in".equals(purpose)):routing.resolve(contact);
             if(!choice.allowed() || ("register".equals(purpose) && !choice.newAccount())
                 || (Set.of("password","reset").contains(purpose) && choice.newAccount()))
                 throw LogtoAccountRouter.failure(choice.kind());
@@ -382,16 +396,32 @@ public class NativeAuthController {
     private void confirmNew(Slot slot,Pending pending) {
         if(pending.route!=null)try{
             slot.router.confirmNew(LogtoAccountRouter.Locator.of(pending.channel,pending.value),pending.route);
-        }catch(DomainException error){throw routeFailure(error);}
+        }catch(DomainException error){
+            if("LOGIN_DIRECTORY_BUSY".equals(error.code()))pending.attempts--;
+            throw routeFailure(error);
+        }
     }
     private static Failure routeFailure(DomainException error) {
+        if("LOGIN_DIRECTORY_BUSY".equals(error.code())){
+            var busy=new Failure(429,error.code(),error.getMessage());
+            busy.retryAfter=2;
+            return busy;
+        }
         if("LOGIN_UNAVAILABLE".equals(error.code()))return unavailable();
         if("LOGIN_ACCOUNT_REVIEW".equals(error.code()))return new Failure(409,error.code(),error.getMessage());
         return new Failure(409,"LOGIN_ACCOUNT_CONFLICT","当前账号无法合并，请退出后重新登录");
     }
     private void rate(HttpServletRequest request,String identifier,boolean sending){
         try { rateLimiter.acquire(request.getRemoteAddr(),identifier,sending); }
-        catch (NativeLoginRateLimiter.Limited limit) { var failure=limited(); failure.retryAfter=limit.retryAfter(); throw failure; }
+        catch (NativeLoginRateLimiter.Limited limit) { throw limited(limit.retryAfter()); }
+    }
+    private void rateRoutedCodeRequest(HttpServletRequest request,String value,boolean sending,LogtoAccountRouter routing){
+        if(routing==null){
+            rate(request,value,sending);
+            return;
+        }
+        try { rateLimiter.acquireRoutedCodeRequest(request.getRemoteAddr(),sending); }
+        catch (NativeLoginRateLimiter.Limited limit) { throw limited(limit.retryAfter()); }
     }
     private static String email(String value){if(value==null||value.length()>254||!EMAIL.matcher(value.trim()).matches())throw invalid();return value.trim();}
     private static String phone(String value){if(value==null||!PHONE.matcher(value).matches())throw invalid();return value;}
@@ -401,7 +431,12 @@ public class NativeAuthController {
     private static Failure invalid(){return new Failure(400,"INVALID_LOGIN_INPUT","请检查邮箱、手机号、密码或验证码格式");}
     private static Failure expired(){return new Failure(409,"LOGIN_FLOW_EXPIRED","登录已过期，请重新获取验证码或刷新后重试");}
     private static Failure unavailable(){return new Failure(503,"LOGIN_UNAVAILABLE","此登录方式暂不可用，请稍后重试");}
-    private static Failure limited(){return new Failure(429,"LOGIN_RATE_LIMITED","操作较频繁，请稍后重试");}
+    private static Failure limited(){return limited(60);}
+    private static Failure limited(long retryAfter){
+        var failure=new Failure(429,"LOGIN_RATE_LIMITED","操作较频繁，请稍后重试");
+        failure.retryAfter=retryAfter;
+        return failure;
+    }
     private static Failure failure(LogtoNativeClient.ProviderFailure error,boolean code){
         org.slf4j.LoggerFactory.getLogger(NativeAuthController.class).warn("Native authentication rejected: status={}, code={}",error.status(),error.code().replaceAll("[^a-zA-Z0-9_.-]","_"));
         if(error.status()>=500||error.status()==403)return unavailable();
