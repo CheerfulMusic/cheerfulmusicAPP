@@ -375,6 +375,18 @@ class NativeAuthenticationIntegrationTest {
         assertEquals(409,post(browser,"/email/sign-in",Map.of("email",email,"code","123456")).statusCode());
         assertEquals(0,credits.balance(browser.creator));
     }
+    @Test void rejectedCodeSessionRequestsFreshVerificationWithoutReportingAnOutage()throws Exception{
+        for(String stage:List.of("verify","identify")){
+            var browser=browser();String email="rejected-session-"+stage+"-"+email();
+            USERS.add(email);String token=cookie(browser);
+            assertEquals(200,code(browser,"email",email,"sign-in").statusCode());
+            var response=post(browser,"/email/sign-in",Map.of("email",email,"code","123456"));
+            assertEquals(409,response.statusCode(),response.body());
+            assertEquals("LOGIN_FLOW_EXPIRED",JSON.readTree(response.body()).path("code").asText());
+            assertEquals(token,cookie(browser));assertEquals(0,credits.balance(browser.creator));
+            assertFalse(response.body().contains(email));assertFalse(response.body().contains("123456"));
+        }
+    }
     @Test void passwordErrorsAreGenericAndSubmittedSecretsNeverAppearInResponses()throws Exception{
         var browser=browser();String email=email();String password="private-password-value";
         var response=post(browser,"/password/sign-in",Map.of("email",email,"password",password));
@@ -1150,6 +1162,7 @@ class NativeAuthenticationIntegrationTest {
             if(f.channel.equals("phone"))assertTrue(f.value.matches("[0-9]+"));reply(x,200,Map.of("verificationId",f.verification));return;
         }
         if(path.equals("/api/experience/verification/verification-code/verify")){
+            if(f.value.startsWith("rejected-session-verify-")){reply(x,422,Map.of("code","session.invalid_credentials"));return;}
             if(f.verified){reply(x,400,Map.of("code","verification_code.expired"));return;}
             if(!"123456".equals(body.path("code").asText())||!Objects.equals(f.verification,body.path("verificationId").asText())||!Objects.equals(f.value,body.path("identifier").path("value").asText())){reply(x,400,Map.of("code","verification_code.code_mismatch"));return;}
             f.verified=true;reply(x,200,Map.of("verificationId",f.verification));return;
@@ -1157,6 +1170,7 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience/interaction-event")){assertTrue(f.verified);f.event="Register";reply(x,204,null);return;}
         if(path.equals("/api/experience/profile")){if("Rejected123".equals(body.path("value").asText())){reply(x,422,Map.of("code","password.rejected"));return;}assertTrue(f.verified);assertEquals("Register",f.event);assertEquals("password",body.path("type").asText());reply(x,204,null);return;}
         if(path.equals("/api/experience/identification")){
+            if(f.value.startsWith("rejected-session-identify-")){reply(x,422,Map.of("code","session.invalid_credentials"));return;}
             if(!f.verified||!Objects.equals(f.verification,body.path("verificationId").asText())){reply(x,400,Map.of("code","session.verification_failed"));return;}
             if(f.event.equals("Register")){
                 if(!users.add(f.value)){reply(x,422,Map.of("code","user.email_already_in_use"));return;}f.identified=true;
