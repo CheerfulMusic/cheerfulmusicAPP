@@ -16,7 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @Profile({"mysql", "test"})
 public class TextReviewWorkflow {
-    public enum Kind { ARTIST_NAME, ARTIST_BIO, SONG_DESCRIPTION, ALBUM_TITLE, ALBUM_DESCRIPTION, SONG_STORY }
+    public enum Kind { ARTIST_NAME, ARTIST_BIO, SONG_TITLE, SONG_DESCRIPTION, ALBUM_TITLE, ALBUM_DESCRIPTION, SONG_STORY }
     public enum Status { APPROVED, PENDING, REJECTED, PROCESSING, SUPERSEDED }
     public record OwnerReview(Kind kind, Status status, String note, String id, String message,
                               boolean canRetry, boolean canAppeal) {}
@@ -176,6 +176,13 @@ public class TextReviewWorkflow {
 
     private boolean currentMatches(Review review) {
         var target = review.candidate();
+        if (target.kind() == Kind.SONG_TITLE) {
+            return db.query("""
+                    SELECT a.finalized_title FROM media_asset a JOIN music_work w ON w.id=a.work_id
+                    LEFT JOIN media_asset_annotation v ON v.asset_id=a.id
+                    WHERE a.id=? AND w.owner_id=? AND w.deleted_at IS NULL AND v.deleted_at IS NULL FOR UPDATE
+                    """, (row,n)->row.getString(1), target.target(), target.owner()).stream().anyMatch(review.before()::equals);
+        }
         if (target.kind() == Kind.SONG_STORY) {
             boolean active = !db.queryForList("""
                     SELECT s.id FROM share_link s JOIN music_work w ON w.id=s.work_id
@@ -197,7 +204,8 @@ public class TextReviewWorkflow {
 
     private void apply(Review review) {
         var target = review.candidate();
-        if (target.kind() == Kind.ALBUM_TITLE || target.kind() == Kind.ALBUM_DESCRIPTION) {
+        if (target.kind() == Kind.SONG_TITLE) publishSongTitle(target.owner(), target.target(), target.text());
+        else if (target.kind() == Kind.ALBUM_TITLE || target.kind() == Kind.ALBUM_DESCRIPTION) {
             String column = target.kind() == Kind.ALBUM_TITLE ? "title" : "description";
             db.update("UPDATE listening_album SET " + column + "=?,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND creator_id=?",
                     target.text(), target.target(), target.owner());
@@ -303,6 +311,17 @@ public class TextReviewWorkflow {
     public String songText(String song, long version) {
         return db.query("SELECT body FROM discover_song_description WHERE release_id=? AND release_version=?",
                 (rs, n) -> rs.getString(1), song, version).stream().findFirst().orElse("");
+    }
+
+    /** Metadata-only change: keep public URLs, comments, likes and distribution snapshots on their original versions. */
+    public void publishSongTitle(String owner, String asset, String text) {
+        int changed = db.update("""
+                UPDATE media_asset SET finalized_title=? WHERE id=? AND origin='GENERATED' AND finalized_title IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM music_work w WHERE w.id=media_asset.work_id AND w.owner_id=? AND w.deleted_at IS NULL)
+                  AND NOT EXISTS (SELECT 1 FROM media_asset_annotation v WHERE v.asset_id=media_asset.id AND v.deleted_at IS NOT NULL)
+                """, text, asset, owner);
+        if (changed != 1) throw missing();
+        db.update("UPDATE artist_song_release SET title=? WHERE creator_id=? AND asset_id=?", text, owner, asset);
     }
 
     public String storyText(String share) {

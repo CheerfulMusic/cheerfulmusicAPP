@@ -10,6 +10,7 @@ public interface WorkApi {
         return create(creatorId,draft,draftKey);
     }
     Work update(String creatorId, String workId, long expectedVersion, Draft draft);
+    Work renameTitle(String creatorId, String workId, long expectedVersion, String title);
     Work get(String creatorId, String workId);
     void requireAdjustmentAccess(String creatorId, String workId);
     List<Work> list(String creatorId, int page);

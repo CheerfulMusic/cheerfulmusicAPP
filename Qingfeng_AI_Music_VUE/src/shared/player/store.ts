@@ -329,7 +329,8 @@ export const usePlayer = defineStore('player', () => {
   function updateTitles(titles: ReadonlyMap<string, string>) {
     function renamed(track: PlayableTrack) {
       const title = titles.get(track.id)
-      return title && title !== track.title ? { ...track, title } : track
+      return title && title !== track.title ? { ...track, title,
+        ...(track.publication ? {publication:{...track.publication,song:{...track.publication.song,title}}} : {}) } : track
     }
     if (current.value) current.value = renamed(current.value)
     if (queue.value.some(track => titles.has(track.id))) queue.value = queue.value.map(renamed)

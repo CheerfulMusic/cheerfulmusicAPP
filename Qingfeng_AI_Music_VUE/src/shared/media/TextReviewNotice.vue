@@ -12,7 +12,7 @@ const { review, error, busy, waiting, load, act } = useReviewState<TextReview>({
   seed: () => props.initialReview || undefined,
   changed: value => emit('changed', value), failure: '审核状态暂时读取失败，原内容仍保留，请刷新核对。',
 })
-const labels: Record<TextReviewKind, string> = { ARTIST_NAME: '艺名', ARTIST_BIO: '个人简介', SONG_DESCRIPTION: '歌曲简介', ALBUM_TITLE: '专辑名称', ALBUM_DESCRIPTION: '专辑简介', SONG_STORY: '音乐故事' }
+const labels: Record<TextReviewKind, string> = { ARTIST_NAME: '艺名', ARTIST_BIO: '个人简介', SONG_TITLE: '歌曲名称', SONG_DESCRIPTION: '歌曲简介', ALBUM_TITLE: '专辑名称', ALBUM_DESCRIPTION: '专辑简介', SONG_STORY: '音乐故事' }
 const label = computed(() => labels[props.kind])
 </script>
 

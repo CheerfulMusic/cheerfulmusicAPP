@@ -1,6 +1,6 @@
 import { getJson, requestJson } from './api-client'
 
-export type TextReviewKind = 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION' | 'ALBUM_TITLE' | 'ALBUM_DESCRIPTION' | 'SONG_STORY'
+export type TextReviewKind = 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_TITLE' | 'SONG_DESCRIPTION' | 'ALBUM_TITLE' | 'ALBUM_DESCRIPTION' | 'SONG_STORY'
 export type TextReview = { kind: TextReviewKind; status: 'APPROVED' | 'PENDING' | 'REJECTED' | 'PROCESSING'; note?: string | null;
   id?: string; message?: string; canRetry?: boolean; canAppeal?: boolean }
 

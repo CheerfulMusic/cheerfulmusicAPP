@@ -11,7 +11,7 @@ const note = ref('')
 const busy = ref(false)
 const error = ref('')
 const names: Record<PendingTextReview['kind'], string> = {
-  ARTIST_NAME: '艺名', ARTIST_BIO: '个人简介', SONG_DESCRIPTION: '歌曲简介',
+  ARTIST_NAME: '艺名', ARTIST_BIO: '个人简介', SONG_TITLE: '歌曲名称', SONG_DESCRIPTION: '歌曲简介',
   ALBUM_TITLE: '专辑名称', ALBUM_DESCRIPTION: '专辑简介',
   SONG_STORY: '音乐故事',
 }

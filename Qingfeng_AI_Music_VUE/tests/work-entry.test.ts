@@ -27,7 +27,7 @@ vi.mock('../src/modules/studio/components/QuickCreationProgress.vue',async()=>{
 })
 vi.mock('../src/modules/works/components/SongResult.vue',()=>({default:{
  props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','publicationBlocked','publicationNotice','publicationFailure','canReplacePublication','finalizeReady','hasContinuation','canRename'],
- emits:['publish','regenerate','replacePublication','finalize','unsaved'],
+ emits:['publish','regenerate','replacePublication','finalize','unsaved','titleReviewed'],
  template:`<section id="song-result">
   <img v-if="cover" :src="cover" alt="歌曲封面"><h2>{{title}}</h2><button>试听歌曲</button>
   <p>{{ publicationLabel }}</p><button class="publish-result" :disabled="publicationBusy || (publicationAction !== '设为私密' && publicationBlocked)" @click="$emit('publish')">{{ publicationAction }}</button>
@@ -36,6 +36,7 @@ vi.mock('../src/modules/works/components/SongResult.vue',()=>({default:{
   <button v-if="asset.finalizationRequired && !asset.finalizedTitle" class="finalize-result" :disabled="!finalizeReady" @click="$emit('finalize')">确认定稿</button>
   <button class="regenerate-result" @click="$emit('regenerate')">调整音乐</button>
   <button v-if="canRename" class="rename-result">修改歌名</button>
+  <button class="title-reviewed" @click="$emit('titleReviewed',asset.id)">审核通过</button>
  </section>`,
 }}))
 vi.mock('../src/modules/works/components/LyricsPanel.vue',async()=>{
@@ -381,14 +382,33 @@ it.each(['title','cover','withdrawn'])('still confirms intentional publication c
  expect(api.publish).not.toHaveBeenCalled()
 })
 
-it.each([[false,false],[false,true],[true,false],[true,true]])('keeps a previously published title locked: onDiscover=%s, locked=%s',async (published,locked)=>{
+it.each([[false,false],[false,true],[true,false],[true,true]])('allows free renaming regardless of prior publication: onDiscover=%s, legacyLock=%s',async (published,locked)=>{
  api.authenticated=true
  const finalized={...audio,finalizationRequired:true,finalizedTitle:'定稿后的名字',discoverTitleLocked:locked}
  api.audio.mockResolvedValue([finalized]);api.selection.mockResolvedValue({asset:finalized,version:1})
  api.publication.mockResolvedValue(published?{...privateState,published:true,song:{assetId:audio.id,onDiscover:true}}:privateState)
  mount();await flush()
- expect(visible('.rename-result')).toBe(!published&&!locked)
+ expect(visible('.rename-result')).toBe(true)
  expect(document.querySelector('#song-result h2')?.textContent).toBe('定稿后的名字')
+})
+
+it('reads back an approved public title and updates the page without another write',async()=>{
+ publicRecording();mount();await flush()
+ const renamed={...audio,finalizationRequired:true,finalizedTitle:'审核后的新歌名',discoverTitleLocked:true}
+ api.audio.mockResolvedValue([renamed])
+ api.publication.mockResolvedValue({...privateState,published:true,song:{id:'public-record',assetId:audio.id,version:5,title:renamed.finalizedTitle,coverId:null,onDiscover:true}})
+ document.querySelector<HTMLButtonElement>('.title-reviewed')!.click();await flush()
+ expect(document.querySelector('#song-result h2')?.textContent).toBe('审核后的新歌名')
+ expect(api.paid).not.toHaveBeenCalled()
+ expect(api.publish).not.toHaveBeenCalled()
+})
+
+it('explains when approval succeeded but the latest title could not be read',async()=>{
+ publicRecording();mount();await flush()
+ api.audio.mockRejectedValueOnce(new Error('temporary read failure'))
+ document.querySelector<HTMLButtonElement>('.title-reviewed')!.click();await flush()
+ expect(document.querySelector('.publication-feedback')?.textContent).toContain('歌名已通过审核，请刷新页面核对最新名称。')
+ expect(api.paid).not.toHaveBeenCalled()
 })
 
 function publicRecording() {

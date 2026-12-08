@@ -107,6 +107,17 @@ describe('分段起播与重复试听',()=>{
   await player.next()
   expect(player.current?.title).toBe('晚风 · 版本 2')
  })
+ it('公开歌曲改名同步分享元数据，并保留正在播放的音频和进度',async()=>{
+  const player=usePlayer()
+  const published={...track('public-song'),publication:{artistId:'artist',stageName:'歌手',song:{id:'public-song',version:7,title:'原歌名',hasCover:false}}}
+  player.setQueue([published],false);await player.toggle(published)
+  const audio=FakeAudio.current,source=audio.src;audio.currentTime=23
+  player.updateTitles(new Map([['public-song','新歌名']]))
+  expect(player.current?.title).toBe('新歌名')
+  expect(player.current?.publication?.song.title).toBe('新歌名')
+  expect(player.tracks[0]?.publication?.song.version).toBe(7)
+  expect(audio.src).toBe(source);expect(audio.currentTime).toBe(23);expect(audio.paused).toBe(false)
+ })
  it('解码或权限失败显示错误，非CDN的code=4显式重试才reload',async()=>{const player=usePlayer();await player.toggle(track('one'));const a=FakeAudio.current;a.error={code:4};a.paused=true;a.dispatchEvent(new Event('error'));expect(player.error).toContain('无法加载');await player.toggle(track('one'));expect(a.load).toHaveBeenCalledTimes(1);expect(a.src).toBe('/api/audio/one');expect(player.error).toBe('');expect(player.playing).toBe(true)})
 })
 describe('CDN 签名过期的一次性重新授权',()=>{

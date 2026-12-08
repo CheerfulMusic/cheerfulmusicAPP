@@ -156,13 +156,13 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
    &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(value.status))&&str(value.message)
    &&typeof value.canRetry==='boolean'&&typeof value.canAppeal==='boolean'
  if(path==='app/text-reviews')return method==='GET'&&list(value,row=>obj(row)
-   &&['ARTIST_NAME','ARTIST_BIO','SONG_DESCRIPTION','ALBUM_TITLE','ALBUM_DESCRIPTION','SONG_STORY'].includes(String(row.kind))
+   &&['ARTIST_NAME','ARTIST_BIO','SONG_TITLE','SONG_DESCRIPTION','ALBUM_TITLE','ALBUM_DESCRIPTION','SONG_STORY'].includes(String(row.kind))
    &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status))&&text(row.id)&&str(row.message))
  if(path==='app/artist-profile/text-reviews')return method==='GET'&&list(value,row=>obj(row)
    &&['ARTIST_NAME','ARTIST_BIO'].includes(String(row.kind))&&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(row.status))
    &&(row.note===undefined||nullableText(row.note)))
  if(/^app\/text-reviews\/[\w-]+\/(?:retry|appeal)$/.test(path))return method==='POST'&&obj(value)&&text(value.id)
-   &&['ARTIST_NAME','ARTIST_BIO','SONG_DESCRIPTION','ALBUM_TITLE','ALBUM_DESCRIPTION','SONG_STORY'].includes(String(value.kind))
+   &&['ARTIST_NAME','ARTIST_BIO','SONG_TITLE','SONG_DESCRIPTION','ALBUM_TITLE','ALBUM_DESCRIPTION','SONG_STORY'].includes(String(value.kind))
    &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(value.status))&&str(value.message)
    &&typeof value.canRetry==='boolean'&&typeof value.canAppeal==='boolean'
  if(/^public\/discover\/songs\/[^/]+\/\d+$/.test(path))return method==='GET'&&obj(value)&&discoverSong(value.release)
@@ -306,7 +306,11 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
    return obj(value)&&text(value.status)&&str(value.text)&&list(value.lines,v=>obj(v)&&str(v.text)&&num(v.start)&&num(v.end))&&typeof value.canSync==='boolean'
  if(/\/lyrics\/generate(?:-photo)?$/.test(path)&&method==='POST')return httpStatus===202?lyricReceipt(value):revision(value)
  if(/\/lyrics(?:\/[^/]+(?:\/confirm)?)?$/.test(path)||/\/lyrics\/generate$/.test(path))return method==='GET'&&path.endsWith('/lyrics')?list(value,revision):revision(value)
- if(/\/audio\/[^/]+\/title$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&text(value.finalizedTitle)&&value.id===path.split('/').at(-2)
+  if(/^app\/works\/[^/]+\/audio\/[^/]+\/title$/.test(path))return method==='PUT'&&obj(value)&&asset(value.asset)&&obj(value.asset)&&work(value.work)&&obj(value.work)
+    &&value.asset.id===path.split('/').at(-2)&&value.work.id===path.split('/')[2]&&value.asset.workId===value.work.id
+    &&(value.asset.finalizedTitle===null||text(value.asset.finalizedTitle))
+    &&(value.titleReview==null||obj(value.titleReview)&&value.titleReview.kind==='SONG_TITLE'
+      &&['APPROVED','PENDING','REJECTED','PROCESSING'].includes(String(value.titleReview.status))&&text(value.titleReview.id)&&str(value.titleReview.message))
  if(/\/audio\/[^/]+\/note$/.test(path))return method==='PUT'&&asset(value)&&obj(value)&&str(value.note)&&num(value.noteVersion)&&value.id===path.split('/').at(-2)
  if(/^app\/works\/[^/]+\/audio\/finalize-publication(?:\/[^/]+)?$/.test(path))
   return ['GET','DELETE'].includes(method)&&obj(value)&&finalizationIntent(value.intent)

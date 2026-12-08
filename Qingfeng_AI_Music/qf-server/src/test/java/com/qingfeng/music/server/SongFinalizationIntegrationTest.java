@@ -125,9 +125,10 @@ class SongFinalizationIntegrationTest {
         assertEquals(200,released.statusCode(),released.body());
         assertEquals(asset,artists.selection(owner,work.id()).song().assetId());
         assertEquals("The tide",artists.selection(owner,work.id()).song().title());
-        var locked = send(session.token(),"PUT",rename,renameRequest);
-        assertEquals(409,locked.statusCode(),locked.body());
-        assertTrue(locked.body().contains("SONG_TITLE_LOCKED"));
+        var publicRename = send(session.token(),"PUT",rename,renameRequest);
+        assertEquals(200,publicRename.statusCode(),publicRename.body());
+        assertEquals("Evening tide",artists.selection(owner,work.id()).song().title());
+        assertEquals(200,send(session.token(),"PUT",rename,Map.of("workVersion",work.version(),"previousTitle","Evening tide","title","The tide")).statusCode());
         assertEquals("The tide",distribution.songs(owner,work.id(),0).recordings().get(0).title());
         assertFalse(value(post(session.token(),"/api/app/distribution/orders",order),"id").isBlank());
 
@@ -170,9 +171,8 @@ class SongFinalizationIntegrationTest {
         artists.makePrivate(owner,work.id());
         var privateRename=send(session.token(),"PUT",root+"/audio/"+second+"/title",Map.of(
             "workVersion",work.version(),"previousTitle","The tide","title","A new tide"));
-        assertEquals(409,privateRename.statusCode(),privateRename.body());
-        assertTrue(privateRename.body().contains("SONG_TITLE_LOCKED"));
-        assertEquals("The tide",media.get(owner,work.id(),second).finalizedTitle());
+        assertEquals(200,privateRename.statusCode(),privateRename.body());
+        assertEquals("A new tide",media.get(owner,work.id(),second).finalizedTitle());
         assertEquals("The tide",media.get(owner,work.id(),asset).finalizedTitle());
         assertEquals("The tide",sharing.get(token).title());
     }

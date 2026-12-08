@@ -3130,6 +3130,8 @@ export const english: Record<string, string> = {
   '发布到广场后无法更改歌名。': 'The song title cannot be changed after publishing to Discover.',
   '歌名或版本已变化，请刷新后重试。': 'The song title or version has changed. Refresh and try again.',
   "修改歌名": "Rename song",
+  "此音频不支持修改歌名。": "This audio does not support renaming.",
+  "歌名已通过审核，请刷新页面核对最新名称。": "The title was approved. Refresh the page to check the latest name.",
   "保存名称": "Save name",
   "歌名已更新。": "Song title updated.",
   "歌曲名称保存失败，请重试。": "The title could not be saved. Try again.",

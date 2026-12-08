@@ -5,6 +5,7 @@ import com.qingfeng.music.cover.api.CoverApi;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.artist.ArtistProfileService.Release;
 import com.qingfeng.music.server.artist.ArtistProfileService.ReleaseSelection;
+import com.qingfeng.music.server.moderation.TextReviewWorkflow;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -41,6 +42,8 @@ public class FinalizedSongPublication {
     private final boolean moderationEnabled;
     @org.springframework.beans.factory.annotation.Autowired
     private com.qingfeng.music.work.api.WorkApi works;
+    @org.springframework.beans.factory.annotation.Autowired
+    private TextReviewWorkflow texts;
 
     public FinalizedSongPublication(JdbcTemplate db, TransactionTemplate tx, MediaApi media, CoverApi covers,
             ArtistProfileService artists, ObjectMapper json, Environment env) {
@@ -56,33 +59,36 @@ public class FinalizedSongPublication {
     public record Confirmation(String requestId, String previousAssetId, Long previousReleaseVersion, String stageName) {}
     public record Status(String requestId, String assetId, String state) {}
     public record Result(MediaApi.Asset asset, ReleaseSelection publication, Status intent) {}
-    public record Renamed(MediaApi.Asset asset, com.qingfeng.music.work.api.WorkApi.Work work) {}
+    public record Renamed(MediaApi.Asset asset, com.qingfeng.music.work.api.WorkApi.Work work,
+                          TextReviewWorkflow.OwnerReview titleReview) {}
 
     public Renamed renameTitle(String owner, String work, String asset, long workVersion, String previousTitle, String title) {
         if (title == null || title.isBlank() || title.length() > 100 || title.codePoints().anyMatch(Character::isISOControl))
             throw new DomainException("INVALID_ARTIST_SONG_TITLE", "请填写 100 字以内的歌名。");
+        var original = media.get(owner, work, asset);
+        String name = title.strip();
+        // Review outside the transaction; approval is bound to this exact recording and previous title.
+        var submission = texts.enabled() && original.finalizedTitle() != null
+                ? texts.prepare(owner, asset, 0, TextReviewWorkflow.Kind.SONG_TITLE, original.finalizedTitle(), name) : null;
         return tx.execute(status -> {
-            // Publication and privacy changes take this same lock, so a concurrent publish cannot bypass the guard.
+            // Serialize publication, privacy and title changes without changing the public recording version.
             lock(owner);
             var recording = media.get(owner, work, asset);
             db.queryForList("SELECT id FROM media_asset WHERE id=? AND work_id=? FOR UPDATE", asset, work);
             recording = media.get(owner, work, asset);
             if (!"GENERATED".equals(recording.origin()))
                 throw new DomainException("INVALID_ARTIST_AUDIO", "此音频不支持修改歌名。");
-            if (recording.discoverTitleLocked())
-                throw new DomainException("SONG_TITLE_LOCKED", "发布到广场后无法更改歌名。");
-            if (db.queryForObject("SELECT COUNT(*) FROM artist_song_release WHERE work_id=? AND asset_id=? AND show_on_profile=TRUE AND discover_published_at IS NOT NULL", Long.class, work, asset) > 0)
-                throw new DomainException("AUDIO_VERSION_PUBLISHED", "此版本已发布到广场，请先设为私密再修改歌名。");
             var current = works.get(owner, work);
             if (current.version() != workVersion || !Objects.equals(recording.finalizedTitle(), previousTitle))
                 throw new DomainException("WORK_VERSION_CONFLICT", "歌曲名称已变化，请刷新后重新修改。");
             if (recording.finalizedTitle() != null) {
-                rename(owner, work, asset, previousTitle, title);
+                String effective = texts.enabled() ? texts.accept(submission, recording.finalizedTitle()) : name;
+                if (!effective.equals(recording.finalizedTitle())) texts.publishSongTitle(owner, asset, effective);
             } else {
-                works.update(owner, work, workVersion, new com.qingfeng.music.work.api.WorkApi.Draft(
-                    current.recipient(), current.occasion(), current.story(), current.message(), current.style(), title.strip(), current.vocalGender()));
+                works.renameTitle(owner, work, workVersion, name);
             }
-            return new Renamed(media.get(owner, work, asset), works.get(owner, work));
+            return new Renamed(media.get(owner, work, asset), works.get(owner, work),
+                    texts.ownerStatus(owner, asset, 0, TextReviewWorkflow.Kind.SONG_TITLE));
         });
     }
     private record Intent(String asset, Confirmation confirmation, String review, long coverVersion, String cover) {}
@@ -93,28 +99,10 @@ public class FinalizedSongPublication {
     public MediaApi.Asset rename(String owner, String work, String asset, String expectedTitle, String title) {
         if (title == null || title.isBlank() || title.length() > 100 || title.codePoints().anyMatch(Character::isISOControl))
             throw new DomainException("INVALID_SONG_FINALIZATION", "请确认歌名，最多 100 个字符。");
-        String name = title.strip();
-        tx.executeWithoutResult(status -> {
-            lock(owner);
-            var recording = media.get(owner, work, asset);
-            if (recording.discoverTitleLocked())
-                throw new DomainException("SONG_TITLE_LOCKED", "发布到广场后无法更改歌名。");
-            if (recording.finalizedTitle() == null || !recording.finalizedTitle().equals(expectedTitle))
-                throw new DomainException("SONG_FINALIZATION_CONFLICT", "歌名或版本已变化，请刷新后重试。");
-            if (name.equals(expectedTitle)) return;
-            int updated = db.update("""
-                    UPDATE media_asset SET finalized_title=?
-                    WHERE id=? AND work_id=? AND discover_title_locked=FALSE
-                      AND NOT EXISTS (SELECT 1 FROM media_asset_annotation WHERE asset_id=? AND deleted_at IS NOT NULL)
-                    """, name, asset, work, asset);
-            if (updated != 1)
-                throw new DomainException("SONG_FINALIZATION_CONFLICT", "歌名或版本已变化，请刷新后重试。");
-            db.update("""
-                    UPDATE artist_song_release SET title=?,version=version+1
-                    WHERE creator_id=? AND work_id=? AND asset_id=? AND discover_published_at IS NULL
-                    """, name, owner, work, asset);
-        });
-        return media.get(owner, work, asset);
+        var recording = media.get(owner, work, asset);
+        if (recording.finalizedTitle() == null || !recording.finalizedTitle().equals(expectedTitle))
+            throw new DomainException("SONG_FINALIZATION_CONFLICT", "歌名或版本已变化，请刷新后重试。");
+        return renameTitle(owner, work, asset, works.get(owner, work).version(), expectedTitle, title).asset();
     }
 
     public MediaApi.Asset finalizePrivately(String owner, String work, String asset, int version, long workVersion, String title) {

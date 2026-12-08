@@ -2,6 +2,8 @@
 import { allowMusicAdjustment, memberMusicLocked } from '../../../shared/identity/music-membership'
 import PlaybackIcon from '../../../shared/ui/PlaybackIcon.vue'
 import AudioPreparation from '../../../shared/player/AudioPreparation.vue'
+import TextReviewNotice from '../../../shared/media/TextReviewNotice.vue'
+import { textReviewMessage, type TextReview } from '../../../shared/http/text-reviews'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { downloadSong } from '../api/download'
 import { t, defaultCover } from '../../../shared/i18n'
@@ -13,8 +15,8 @@ import type { EditHint } from '../model/section-edit'
 import { songVersionTitle } from '../model/song-title'
 import { awaitingFinalization } from '../model/song-finalization'
 import { distributionFormal, distributionPublicEntry, distributionServerPreview } from '../../distribution/api'
-const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;canRename?:boolean;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;publicationBlocked?:boolean;publicationNotice?:string;publicationFailure?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
-const emit=defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint];finalize:[];unsaved:[dirty:boolean]}>()
+const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;publicSongId?:string;renameSong:(title:string)=>Promise<{titleReview?:TextReview|null}|void>;canRename?:boolean;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;publicationBlocked?:boolean;publicationNotice?:string;publicationFailure?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
+const emit=defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint];finalize:[];unsaved:[dirty:boolean];titleReviewed:[assetId:string]}>()
 const player=usePlayer()
 const downloadPath=computed(()=>`app/works/${encodeURIComponent(props.work.id)}/audio/${encodeURIComponent(props.asset.id)}/download`)
 const moreActions = ref<HTMLDetailsElement>()
@@ -41,6 +43,9 @@ watch(() => props.asset.id, () => {
   closeMore()
   editingTitle.value = false
   titleSaved.value = false
+  savingTitle.value = false
+  titleReview.value = undefined
+  titleSaveTurn++
 })
 const versionTitle = computed(() => songVersionTitle(props.title, props.version))
 const draft = computed(() => awaitingFinalization(props.asset))
@@ -60,7 +65,11 @@ async function download(external?: boolean) {
   await downloadSong(downloadPath.value, audioUrl(props.work.id, props.asset.id, true, title), title + extension, external)
 }
 const track=computed(()=>({id:props.asset.id,title:versionTitle.value,cover:props.cover||defaultCover(),audio:audioUrl(props.work.id,props.asset.id),provenance:props.asset.origin}))
-watch(versionTitle, title => player.updateTitles(new Map([[props.asset.id,title]])))
+watch([versionTitle,()=>props.publicSongId], ([title,publicId]) => {
+  const titles=new Map([[props.asset.id,title]])
+  if(publicId)titles.set(publicId,props.title)
+  player.updateTitles(titles)
+})
 function play(){player.setQueue([track.value],false);void player.toggle(track.value)}
 async function playFrom(time:number){if(player.current?.id!==props.asset.id||!player.playing)await player.toggle(track.value);if(player.current?.id===props.asset.id)player.seek(time)}
 
@@ -71,6 +80,11 @@ const savingTitle = ref(false)
 const titleDraft = ref('')
 const titleError = ref('')
 const titleSaved = ref(false)
+const titleReview = ref<TextReview>()
+let titleSaveTurn = 0
+function reviewedTitle(review:TextReview) {
+  if (review.status==='APPROVED') emit('titleReviewed',props.asset.id)
+}
 async function beginRename() {
   titleDraft.value = props.title
   titleError.value = ''
@@ -98,14 +112,21 @@ async function saveTitle() {
   }
   savingTitle.value = true
   titleError.value = ''
+  const turn=++titleSaveTurn
   try {
-    await props.renameSong(title)
-    titleSaved.value = true
+    const result=await props.renameSong(title)
+    if(turn!==titleSaveTurn)return
+    titleReview.value=result?.titleReview??undefined
+    titleSaved.value = !titleReview.value || titleReview.value.status==='APPROVED'
+    if(titleReview.value?.status==='REJECTED') {
+      titleError.value=textReviewMessage(titleReview.value)
+      return
+    }
     await closeRename()
   } catch (cause) {
-    titleError.value = cause instanceof Error ? cause.message : '歌曲名称保存失败，请重试。'
+    if(turn===titleSaveTurn)titleError.value = cause instanceof Error ? cause.message : '歌曲名称保存失败，请重试。'
   } finally {
-    savingTitle.value = false
+    if(turn===titleSaveTurn)savingTitle.value = false
   }
 }
 </script>
@@ -124,7 +145,7 @@ async function saveTitle() {
       <div v-if="!editingTitle" class="song-title-row">
         <h2>{{ versionTitle }}</h2>
         <button v-if="asset.origin === 'GENERATED' && canRename" ref="renameButton" type="button" class="song-rename-button"
-          :aria-label="t('修改歌名')" :title="t('修改歌名')" @click="withMusicAccess(beginRename)">
+          :aria-label="t('修改歌名')" :title="t('修改歌名')" @click="beginRename">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M5 15l10-10a2.83 2.83 0 0 1 4 4L9 19l-5 1z"/></svg>
         </button>
       </div>
@@ -139,6 +160,8 @@ async function saveTitle() {
         </div>
       </form>
       <p v-if="titleSaved" class="song-title-saved" role="status">{{ t('歌名已更新。') }}</p>
+      <TextReviewNotice v-if="asset.finalizedTitle" :key="asset.id" :target="asset.id" kind="SONG_TITLE"
+        :initial-review="titleReview" @changed="reviewedTitle"/>
       <p>{{ work.recipient?t('送给 {recipient}',{recipient:work.recipient}):t('我的创作') }}</p>
       <blockquote v-if="work.message">{{ work.message }}</blockquote>
       <AudioPreparation :track="track"/>

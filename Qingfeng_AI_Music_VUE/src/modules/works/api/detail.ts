@@ -4,6 +4,7 @@ import type { ReleaseSelection } from '../../artist/api/artist'
 import type {LyricsStructure, LyricsTemplateId} from '../model/lyrics-structure'
 import { lyricFailureMessage, lyricOutcomeUnknownMessage } from '../model/lyric-recovery'
 import { ApiError, currentCreatorId, ensureCreator, requestJson, apiUrl, uploadForm } from '../../../shared/http/api-client'
+import { readTextReviews, type TextReview } from '../../../shared/http/text-reviews'
 export interface Revision { id: string; workId: string; workVersion: number; title: string; lyrics: string; source: string; confirmed: boolean; createdAt: string; language?: string|null; templateId?: LyricsTemplateId|null; chorusFirst?: boolean|null; customSections?: string[]|null }
 export interface LyricsRequestState {status:'NOT_FOUND'|'QUEUED'|'PENDING'|'FAILED'|'SUCCEEDED'|'UNKNOWN';revisionId:string|null;errorCode:string|null}
 export const getLyricsRequest = (work:string,key:string) => call<LyricsRequestState>(`app/works/${work}/lyrics/requests/${encodeURIComponent(key)}`)
@@ -12,8 +13,29 @@ export interface GenerationTask { id: string; revisionId: string; requestKey?:st
 export const closeTaskChecking=(work:string,task:string)=>call<GenerationTask>(`app/works/${work}/generations/${task}/close-checking`,'POST',{acknowledge:true})
 async function call<T>(path: string, method = 'GET', body?: unknown) { await ensureCreator(); return requestJson<T>(path, method, body) }
 export const listRevisions = (work: string) => call<Revision[]>(`app/works/${work}/lyrics`)
-export const renameAudioTitle = (work:string,asset:string,workVersion:number,previousTitle:string|null,title:string) =>
-  call<{asset:AudioAsset;work:import('../../studio').Work}>(`app/works/${work}/audio/${asset}/title`,'PUT',{workVersion,previousTitle,title})
+export interface RenamedAudio {asset:AudioAsset;work:import('../../studio').Work;titleReview?:TextReview|null}
+export async function renameAudioTitle(work:string,asset:string,workVersion:number,previousTitle:string|null,title:string):Promise<RenamedAudio> {
+  await ensureCreator()
+  const owner=currentCreatorId(), base=`app/works/${encodeURIComponent(work)}`
+  try {
+    const saved=await requestJson<RenamedAudio>(`${base}/audio/${encodeURIComponent(asset)}/title`,'PUT',{workVersion,previousTitle,title})
+    if(owner!==currentCreatorId())throw new ApiError('账号已切换，请刷新后继续。',409,'CREATOR_SESSION_CHANGED')
+    return saved
+  } catch (cause) {
+    if (!(cause instanceof ApiError) || ![0,408,502,504].includes(cause.status) || owner!==currentCreatorId()) throw cause
+    // An uncertain write is read back once, never automatically resubmitted.
+    try {
+      const [saved,recordings]=await Promise.all([requestJson<import('../../studio').Work>(base),requestJson<AudioAsset[]>(`${base}/audio`)])
+      const recording=recordings.find(row=>row.id===asset && row.workId===work)
+      if (owner===currentCreatorId() && saved.id===work && saved.version>=workVersion && recording
+        && (recording.finalizedTitle??saved.title)===title.trim()) {
+        const reviews=await readTextReviews(asset).catch(()=>[])
+        if (owner===currentCreatorId()) return {asset:recording,work:saved,titleReview:reviews.find(row=>row.kind==='SONG_TITLE')}
+      }
+    } catch { /* Preserve the original uncertain outcome if the read also fails. */ }
+    throw cause
+  }
+}
 export async function generateLyrics(work: string, workVersion: number, requestKey: string, language: string, instructions = '', baseRevisionId?: string, structure?: LyricsStructure, rewriteSource?: string) {
   await ensureCreator()
   const owner = currentCreatorId()
@@ -105,8 +127,6 @@ export async function rewriteLyricSelection(work: string, input: LyricSelectionI
 export const confirmRevision = (work: string, revision: string) => call<Revision>(`app/works/${work}/lyrics/${revision}/confirm`, 'POST', {})
 export const saveAudioNote = (work:string,asset:string,note:string,version:number) => call<AudioAsset>(`app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}/note`,'PUT',{note,version})
 export const deleteAudioVersion = (work:string,asset:string) => call<{deleted:true;assetId:string}>(`app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}`,'DELETE')
-export const renameFinalizedAudio = (work: string, asset: string, expectedTitle: string, title: string) =>
-  call<AudioAsset>(`app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}/title`, 'PUT', { expectedTitle, title })
 export const finalizeAudioVersion = (work: string, asset: string, version: number, workVersion: number, title: string) =>
   call<AudioAsset>(`app/works/${encodeURIComponent(work)}/audio/${encodeURIComponent(asset)}/finalize`, 'POST', { version, workVersion, title })
 export interface FinalizationPublication {

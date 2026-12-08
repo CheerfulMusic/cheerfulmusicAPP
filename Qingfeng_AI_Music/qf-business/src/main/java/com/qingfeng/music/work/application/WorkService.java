@@ -44,6 +44,23 @@ public class WorkService implements WorkApi {
         if (!repository.update(owner, work, expectedVersion)) throw new DomainException("WORK_VERSION_CONFLICT", "草稿已被其他页面修改，请重新载入后再保存");
         index.changed(owner,id); return get(owner, id);
     }
+    /** Renaming metadata is free; the general draft editor still checks membership. */
+    @org.springframework.transaction.annotation.Transactional
+    public Work renameTitle(String owner, String id, long expectedVersion, String title) {
+        if (title == null || title.isBlank() || title.length() > 100 || title.codePoints().anyMatch(Character::isISOControl))
+            throw new DomainException("INVALID_ARTIST_SONG_TITLE", "请填写 100 字以内的歌名。");
+        var current = get(owner, id);
+        if (current.version() != expectedVersion)
+            throw new DomainException("WORK_VERSION_CONFLICT", "歌曲名称已变化，请刷新后重新修改。");
+        if (current.title().equals(title.strip())) return current;
+        var renamed = new Work(id, current.recipient(), current.occasion(), current.story(), current.message(),
+                current.style(), title.strip(), expectedVersion + 1, current.createdAt(), Instant.now(),
+                current.vocalGender(), current.referenceTrackId());
+        if (!repository.update(owner, renamed, expectedVersion))
+            throw new DomainException("WORK_VERSION_CONFLICT", "歌曲名称已变化，请刷新后重新修改。");
+        index.changed(owner, id);
+        return get(owner, id);
+    }
     public Work get(String owner, String id) { return repository.find(owner, id).orElseThrow(() -> new DomainException("WORK_NOT_FOUND", "作品不存在或你无权访问")); }
     public List<Work> list(String owner, int page) { return repository.list(owner, Math.multiplyExact(page, 20), 20); }
     @org.springframework.transaction.annotation.Transactional

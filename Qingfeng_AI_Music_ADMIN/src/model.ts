@@ -188,7 +188,7 @@ export type Distribution = {
 export type Version = { expectedDraftRevision: number; expectedPublishedVersion: number }
 export type PendingTextReview = {
   id: string; owner: string; target: string; version: number; text: string; createdAt: string; labels?: string
-  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_DESCRIPTION' | 'ALBUM_TITLE' | 'ALBUM_DESCRIPTION' | 'SONG_STORY'
+  kind: 'ARTIST_NAME' | 'ARTIST_BIO' | 'SONG_TITLE' | 'SONG_DESCRIPTION' | 'ALBUM_TITLE' | 'ALBUM_DESCRIPTION' | 'SONG_STORY'
 }
 export type PendingImageReview = {
   id: string; owner: string; target: string; createdAt: string; labels?: string

@@ -33,7 +33,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ActiveProfiles("test")
-@Sql(scripts = {"/db/migration/V54__song_share_statistics.sql", "/db/migration/V56__discover_song_community.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql",
+@Sql(scripts = {"/db/migration/V60__song_finalization.sql", "/db/migration/V54__song_share_statistics.sql", "/db/migration/V56__discover_song_community.sql", "/db/migration/V61__image_moderation.sql", "/db/migration/V90__image_review_recovery.sql",
         "/db/migration/V65__text_moderation.sql", "/db/migration/V91__text_review_recovery.sql", "/db/optional/public_song_listening.sql"},
         executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 @SpringBootTest(properties = {
@@ -56,12 +56,71 @@ class TextReviewIntegrationTest {
     @Autowired ArtistAlbumService albums;
     @Autowired com.qingfeng.music.sharing.api.SharingApi sharing;
     @Autowired com.qingfeng.music.server.web.publicapi.SongCommunityController community;
+    @Autowired com.qingfeng.music.server.artist.FinalizedSongPublication publications;
 
     @BeforeEach void approveByDefault() {
         when(gateway.check(any(), anyString())).thenReturn(decision(Status.APPROVED, "normal"));
         when(imageGateway.check(any(),any(),anyString())).thenReturn(new ImageModerationGateway.Result(ImageModerationGateway.Status.APPROVED,"fixture",""));
         db.update("UPDATE text_moderation SET next_attempt_at=? WHERE status='PROCESSING'",java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(86400)));
         db.update("UPDATE image_moderation SET next_attempt_at=? WHERE status='PROCESSING'",java.sql.Timestamp.from(java.time.Instant.now().plusSeconds(86400)));
+    }
+
+    @Test void publicSongRenameKeepsOldTitleUntilApprovalAndPreservesCommunityAndAudioVersions() throws Exception {
+        var fixture=publicSong();
+        String owner=fixture.owner(),work=fixture.work(),asset=fixture.asset();
+        var release=profiles.selection(owner,work).song();
+        songs.like(release.id(),release.version(),owner,true);
+        when(gateway.check(Kind.SONG_TITLE,"等待复审的歌名")).thenReturn(decision(Status.PENDING,"ad"));
+        var result=publications.renameTitle(owner,work,asset,0,"原歌名","等待复审的歌名");
+        assertEquals(Status.PENDING,result.titleReview().status());
+        assertEquals("原歌名",result.asset().finalizedTitle());
+        assertEquals("原歌名",profiles.selection(owner,work).song().title());
+        assertEquals("原歌名",songs.detail(release.id(),release.version(),null).release().song().title());
+        texts.decide(result.titleReview().id(),true,"operator","");
+        var renamed=profiles.selection(owner,work).song();
+        assertEquals("等待复审的歌名",renamed.title());
+        assertEquals(release.id(),renamed.id());assertEquals(release.version(),renamed.version());
+        assertEquals("等待复审的歌名",media.get(owner,work,asset).finalizedTitle());
+        assertEquals("等待复审的歌名",songs.detail(release.id(),release.version(),null).release().song().title());
+        assertEquals(1,songs.detail(release.id(),release.version(),owner).likes().count());
+    }
+
+    @Test void rejectedAndSupersededSongTitlesNeverReplaceTheLatestApprovedName() throws Exception {
+        var fixture=publicSong();String owner=fixture.owner(),work=fixture.work(),asset=fixture.asset();
+        when(gateway.check(Kind.SONG_TITLE,"拒绝的歌名")).thenReturn(decision(Status.REJECTED,"violence"));
+        var rejected=publications.renameTitle(owner,work,asset,0,"原歌名","拒绝的歌名");
+        assertEquals(Status.REJECTED,rejected.titleReview().status());
+        assertEquals("原歌名",media.get(owner,work,asset).finalizedTitle());
+        when(gateway.check(Kind.SONG_TITLE,"旧候选")).thenReturn(decision(Status.PENDING,"ad"));
+        var old=publications.renameTitle(owner,work,asset,0,"原歌名","旧候选");
+        var latest=publications.renameTitle(owner,work,asset,0,"原歌名","最新歌名");
+        assertEquals(Status.APPROVED,latest.titleReview().status());
+        assertThrows(DomainException.class,()->texts.decide(old.titleReview().id(),true,"operator",""));
+        assertEquals("最新歌名",media.get(owner,work,asset).finalizedTitle());
+        assertEquals("最新歌名",profiles.selection(owner,work).song().title());
+    }
+
+    @Test void transientTitleReviewFailureCanRecoverWithoutRepeatingTheRenameWrite() throws Exception {
+        var fixture=publicSong();String owner=fixture.owner(),work=fixture.work(),asset=fixture.asset();
+        when(gateway.check(Kind.SONG_TITLE,"稍后恢复的歌名")).thenReturn(AliyunTextModeration.failed("UNAVAILABLE",true));
+        var waiting=publications.renameTitle(owner,work,asset,0,"原歌名","稍后恢复的歌名");
+        assertEquals(Status.PROCESSING,waiting.titleReview().status());
+        assertEquals("原歌名",media.get(owner,work,asset).finalizedTitle());
+        when(gateway.check(Kind.SONG_TITLE,"稍后恢复的歌名")).thenReturn(decision(Status.APPROVED,"normal"));
+        db.update("UPDATE text_moderation SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=?",waiting.titleReview().id());
+        texts.processOnce();
+        assertEquals("稍后恢复的歌名",media.get(owner,work,asset).finalizedTitle());
+    }
+
+    private record PublicSong(String owner,String work,String asset) {}
+    private PublicSong publicSong() throws Exception {
+        String owner=owner();save(owner,"艺人","");profiles.setPublished(owner,true);
+        var work=works.create(owner,new WorkApi.Draft("","","故事","","","原歌名"));
+        var audio=media.importAudio(owner,work.id(),new ByteArrayInputStream(wav()));
+        db.update("UPDATE media_asset SET origin='GENERATED',finalized_title='原歌名' WHERE id=?",audio.id());
+        var release=profiles.publishSong(owner,work.id(),audio.id(),null,"原歌名");
+        profiles.publishToDiscover(owner,work.id(),release.version());
+        return new PublicSong(owner,work.id(),audio.id());
     }
 
     @Test void transientServiceFailureSavesPrivateTextAndRetryDoesNotSubmitOrChargeTwice() {

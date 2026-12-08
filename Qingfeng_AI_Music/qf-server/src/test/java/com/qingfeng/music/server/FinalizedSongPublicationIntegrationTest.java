@@ -100,7 +100,7 @@ class FinalizedSongPublicationIntegrationTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
-    void bothRenameRoutesKeepTheTitleLockedAfterWithdrawal(boolean legacyRoute) throws Exception {
+    void bothRenameRoutesAllowFreePublishedAndWithdrawnTitlesWithoutChangingThePublicVersion(boolean legacyRoute) throws Exception {
         var song = song();
         var recording = recording(song);
         var work = song.work().id();
@@ -115,13 +115,21 @@ class FinalizedSongPublicationIntegrationTest {
         publications.confirm(song.owner(), work, recording.id(), recording.versionNumber(),
                 song.work().version(), "New title", confirmation(null));
         assertEquals("New title", artists.selection(song.owner(), work).song().title());
+        var release = artists.selection(song.owner(), work).song();
+        db.update("DELETE FROM membership_period WHERE owner_id=?", song.owner());
+        assertFalse(membership.allowsMemberActions(song.owner()));
+        var publicRename = legacyRoute ? publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "New title", "Public title").asset()
+                : publications.rename(song.owner(), work, recording.id(), "New title", "Public title");
+        assertEquals("Public title", publicRename.finalizedTitle());
+        assertEquals(release.version(), artists.selection(song.owner(), work).song().version());
         artists.makePrivate(song.owner(), work);
         assertTrue(media.get(song.owner(), work, recording.id()).discoverTitleLocked());
-        assertEquals("SONG_TITLE_LOCKED", assertThrows(DomainException.class, () ->
-                publications.rename(song.owner(), work, recording.id(), "New title", "Changed title")).code());
-        assertEquals("SONG_TITLE_LOCKED", assertThrows(DomainException.class, () ->
-                publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "New title", "Changed title")).code());
-        assertEquals("New title", media.get(song.owner(), work, recording.id()).finalizedTitle());
+        var withdrawnRename = legacyRoute ? publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "Public title", "Changed title").asset()
+                : publications.rename(song.owner(), work, recording.id(), "Public title", "Changed title");
+        assertEquals("Changed title", withdrawnRename.finalizedTitle());
+        assertEquals(recording.sha256(), withdrawnRename.sha256());
+        assertEquals("MEMBERSHIP_REQUIRED", assertThrows(DomainException.class, () -> works.update(song.owner(), work,
+                song.work().version(), new WorkApi.Draft("", "", "Changed story", "", "", "Changed title"))).code());
     }
 
     @Test void legacyRenameAlsoUpdatesAProfileOnlyReleaseBeforeFirstDiscoverPublication() throws Exception {
@@ -132,8 +140,25 @@ class FinalizedSongPublicationIntegrationTest {
         var renamed = publications.renameTitle(song.owner(), work, recording.id(), song.work().version(), "Original title", "New title");
         assertEquals("New title", renamed.asset().finalizedTitle());
         var release = artists.selection(song.owner(), work).song();
-        assertEquals("New title", release.title()); assertTrue(release.version() > previous.version());
+        assertEquals("New title", release.title()); assertEquals(previous.version(), release.version());
         assertFalse(renamed.asset().discoverTitleLocked());
+    }
+
+    @Test void anUnfinalizedRecordingCanBeRenamedWithoutMembershipOrChangingItsMusicSettings() throws Exception {
+        var song=song(); var recording=recording(song);
+        db.update("DELETE FROM membership_period WHERE owner_id=?",song.owner());
+        assertFalse(membership.allowsMemberActions(song.owner()));
+        var renamed=publications.renameTitle(song.owner(),song.work().id(),recording.id(),song.work().version(),null,"新的歌名");
+        assertEquals("新的歌名",renamed.work().title());
+        assertEquals(song.work().story(),renamed.work().story());
+        assertEquals(song.work().style(),renamed.work().style());
+        assertEquals(song.work().version()+1,renamed.work().version());
+        assertTrue(renamed.asset().awaitingFinalization());
+        assertEquals(recording.sha256(),renamed.asset().sha256());
+        assertEquals("WORK_VERSION_CONFLICT",assertThrows(DomainException.class,()->publications.renameTitle(
+                song.owner(),song.work().id(),recording.id(),song.work().version(),null,"旧页面的歌名")).code());
+        assertEquals("WORK_NOT_FOUND",assertThrows(DomainException.class,()->publications.renameTitle(
+                identity.create().creatorId(),song.work().id(),recording.id(),renamed.work().version(),null,"别人的歌名")).code());
     }
 
     @Test void approvalPublishesOnlyTheConfirmedVersionAndApprovedCover() throws Exception {
