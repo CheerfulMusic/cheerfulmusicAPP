@@ -1,3 +1,4 @@
+import { confirmCreation } from '../src/shared/creation/confirmation'
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -19,6 +20,7 @@ vi.mock('../src/shared/http/system', () => ({
 vi.mock('../src/shared/credits/useCredits', () => ({
   useCredits: () => ({ credits: { value: null }, refreshCredits: async () => {} }),
 }))
+vi.mock('../src/shared/creation/confirmation',()=>({confirmCreation:vi.fn(async()=>true)}))
 vi.mock('../src/modules/studio/api/works', () => ({ loadWork: vi.fn(), saveWork: vi.fn() }))
 vi.mock('../src/modules/works/api/detail', () => ({
   generatePhotoLyrics: vi.fn(),
@@ -282,12 +284,12 @@ it('rechecks a timed-out photo request and uses a new key on the same draft only
     await page.get('form').trigger('submit')
     await flushPromises()
     expect(generatePhotoLyrics).not.toHaveBeenCalled()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const confirm = vi.mocked(confirmCreation)
     try {
       await page.findAll('button').find(button => button.text() === '另起一次编写')!.trigger('click')
       await flushPromises()
       expect(confirm).toHaveBeenCalledOnce()
-    } finally { confirm.mockRestore() }
+    } finally { confirm.mockClear() }
     expect(vi.mocked(getLyricsRequest).mock.calls).toEqual([[id, key], [id, key], [id, key]])
     expect(generatePhotoLyrics).toHaveBeenCalledExactlyOnceWith(id, 0, expect.not.stringMatching(key), 'en', [file], { templateId: 'ABCD', chorusFirst: false })
     expect(router.currentRoute.value.query.revision).toBe('retry-result')

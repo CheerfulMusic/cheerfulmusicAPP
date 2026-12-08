@@ -48,13 +48,12 @@ class SongManagementTest {
             "CREATE TABLE artist_song_release(id VARCHAR(80),work_id VARCHAR(80),show_on_profile BOOLEAN)",
             "CREATE TABLE media_asset(id VARCHAR(80),work_id VARCHAR(80),duration_s DOUBLE)",
             "CREATE TABLE ops_uploaded_track(id VARCHAR(80),title VARCHAR(120),artist VARCHAR(120),lyrics TEXT,storage_key VARCHAR(180),uploaded_at TIMESTAMP,media_revision BIGINT,cover_key VARCHAR(180))",
-            "CREATE TABLE ops_placement(placement_key VARCHAR(80),draft_payload TEXT,published_version BIGINT)",
-            "CREATE TABLE ops_release(placement_key VARCHAR(80),version BIGINT,payload TEXT)",
             "CREATE TABLE distribution_order(id VARCHAR(80),creator_id VARCHAR(36),payload TEXT,created_at TIMESTAMP)",
             "CREATE TABLE lyric_revision(id VARCHAR(80),work_id VARCHAR(80),lyrics TEXT,created_at TIMESTAMP)",
             "CREATE TABLE work_cover(work_id VARCHAR(80),cover_id VARCHAR(80))"))db.execute(ddl);
         db.update("INSERT INTO ops_access_role VALUES ('administrator')");
-        new ResourceDatabasePopulator(new ClassPathResource("db/operations/V12__song_management.sql")).execute(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/operations/V1__editorial.sql"),
+                new ClassPathResource("db/operations/V12__song_management.sql")).execute(source);
         jobs=new SongAudioJobs(db,tx,clock);media=mock(MediaApi.class);files=mock(MediaFileStore.class);covers=mock(CoverApi.class);timelines=mock(PlaybackLyricsRepository.class);
         catalog=new SongManagementCatalog(db,media,files,covers,mock(CoverFileStore.class),timelines,mock(RecommendationOssRedirect.class));
         resource=new SongManagementCatalog.Resource(SongManagementCatalog.Source.UPLOAD,"upload","upload",fingerprint,"歌曲", "oss:imports/v1/source.wav","audio/wav",100,null,"第一句\n第二句");
@@ -83,6 +82,26 @@ class SongManagementTest {
         assertEquals(1,catalog.list("%","WORK","",null,null,0).items().size());
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->catalog.list("","WRONG","",null,null,0));
         assertThrows(org.springframework.web.server.ResponseStatusException.class,()->catalog.list("","","",null,null,-1));
+    }
+    @Test void detailWithoutRecordingsUsesTheMigratedPublicationTable() {
+        db.update("INSERT INTO music_work VALUES ('empty','owner','只有草稿',CURRENT_TIMESTAMP,NULL)");
+        var result=catalog.detail(SongManagementCatalog.Source.WORK,"empty");
+        assertEquals("empty",result.song().id());
+        assertTrue(result.recordings().isEmpty());assertTrue(result.distributions().isEmpty());assertTrue(result.usage().isEmpty());
+        verify(media).list("owner","empty");verifyNoInteractions(files,covers);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_name='ops_release'",Integer.class));
+    }
+    @Test void detailDistinguishesPublishedAndDraftReferencesWithoutSubstringMatches() {
+        db.update("INSERT INTO ops_uploaded_track(id,title,artist,lyrics,storage_key,uploaded_at,media_revision) VALUES ('upload','上传歌曲','','歌词','oss:imports/v1/song.wav',CURRENT_TIMESTAMP,0)");
+        var included="{\"enabled\":true,\"items\":[{\"source\":\"UPLOADED\",\"id\":\"upload\",\"version\":0}]}";
+        db.update("UPDATE ops_placement SET published_version=2,draft_payload=? WHERE placement_key='discover.featured'",included);
+        db.update("INSERT INTO ops_placement_release(placement_key,version,published_by,published_at,payload,request_id,expected_revision,expected_version) VALUES ('discover.featured',2,'staff',CURRENT_TIMESTAMP,?, ?,0,0)",included,UUID.randomUUID().toString());
+        db.update("UPDATE ops_placement SET draft_payload=? WHERE placement_key='discover.carousel'",included);
+        db.update("UPDATE ops_placement SET draft_payload=? WHERE placement_key='home.trending.mandopop'",included.replace("\"upload\"","\"upload-other\""));
+        var result=catalog.detail(SongManagementCatalog.Source.UPLOAD,"upload");
+        assertEquals(1,result.recordings().size());assertTrue(result.recordings().get(0).nativeWav());
+        assertEquals(List.of(new SongManagementCatalog.Usage("discover.carousel",true,false),new SongManagementCatalog.Usage("discover.featured",true,true)),result.usage().stream().sorted(Comparator.comparing(SongManagementCatalog.Usage::placement)).toList());
+        verifyNoInteractions(media,files,covers);
     }
     @Test void uploadsKeepNativeWavAndAudioFingerprintChangesWhenReplaced() {
         db.update("INSERT INTO ops_uploaded_track(id,title,artist,lyrics,storage_key,uploaded_at,media_revision) VALUES ('upload','上传','','歌词','oss:imports/v1/a.wav',CURRENT_TIMESTAMP,1)");
@@ -211,7 +230,6 @@ class SongManagementTest {
         verify(projection,never()).resource(any(),any(),any());
     }
     @Test void actualStaffLookupMapsNewPermissionsIndependentlyOfLegacyEditingFlags() {
-        db.execute("CREATE TABLE ops_staff(id VARCHAR(36),identity_key VARCHAR(64),display_name VARCHAR(100),active BOOLEAN,can_edit BOOLEAN,can_publish BOOLEAN,can_view_payments BOOLEAN,can_review_distribution BOOLEAN)");
         db.execute("CREATE TABLE ops_access_employee(staff_id VARCHAR(36),revision BIGINT)");
         db.execute("CREATE TABLE ops_access_employee_role(staff_id VARCHAR(36),role_id VARCHAR(64))");
         db.execute("CREATE TABLE ops_access_employee_permission(staff_id VARCHAR(36),permission VARCHAR(64))");

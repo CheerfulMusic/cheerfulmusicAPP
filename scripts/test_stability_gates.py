@@ -73,6 +73,7 @@ class GateTests(unittest.TestCase):
                                         "carryForwardRevision":"r1161606","compatibilityPort":57346}))
         names={"migration":"p0_integration_migration_20261112",
                "credits":"p0_integrated_credits_20261112",
+               "songs":"p0_song_management_20261112",
                "application":"p0_integration_application_20261112",
                "legacy40":"p0_integration_legacy40_20261112",
                "core40":"p0_core40_application_20261112",
@@ -127,8 +128,10 @@ class GateTests(unittest.TestCase):
             env,secrets=gate.load_isolated_backend_cohort(cache,manifest)
         self.assertEqual("57346",env["QF_EXECUTION_MYSQL_TEST_PORT"])
         self.assertIn("P0_CARRY_FORWARD_MYSQL_PASSWORD",env)
-        self.assertEqual(8,len([key for key in env if key.endswith("_PASSWORD")]))
-        self.assertEqual(16,len(secrets))
+        for field in ("URL", "DATABASE", "USER"):
+            self.assertNotEqual(env["P0_SONG_MANAGEMENT_MYSQL_" + field], env["P0_INTEGRATED_CREDITS_MYSQL_" + field])
+        self.assertEqual(9,len([key for key in env if key.endswith("_PASSWORD")]))
+        self.assertEqual(18,len(secrets))
 
     def local_isolated_cohort(self):
         cache,manifest,configs=self.isolated_cohort()
@@ -152,7 +155,7 @@ class GateTests(unittest.TestCase):
             env,secrets=gate.load_isolated_backend_cohort(cache,manifest)
         self.assertEqual(instances["financial"]["uuid"],env["P0_CARRY_FORWARD_MYSQL_UUID"])
         self.assertEqual(instances["financial"]["datadir"],env["QF_ISOLATED_COHORT_DATADIR"])
-        self.assertEqual(16,len(secrets))
+        self.assertEqual(18,len(secrets))
 
     def test_local_mysql_cohort_rejects_reserved_uuid_and_external_datadir(self):
         cache,manifest,instances=self.local_isolated_cohort()

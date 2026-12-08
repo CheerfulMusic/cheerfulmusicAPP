@@ -111,7 +111,7 @@ final class SongManagementCatalog {
         if(source==Source.WORK) {
             if(!song.status().equals("DELETED"))for(var asset:media.list(song.ownerId(),id)) {
                 var resource=resource(source,id,asset.id());
-                var duration=db.queryForList("SELECT duration_s FROM media_asset WHERE id=?",Double.class,asset.id()).stream().findFirst().orElse(null);
+                var duration=db.queryForList("SELECT duration_s FROM media_asset WHERE id=?",Double.class,asset.id()).stream().filter(Objects::nonNull).findFirst().orElse(null);
                 recordings.add(recording(resource,asset.versionNumber(),asset.origin(),duration,asset.createdAt()));
             }
         } else recordings.add(recording(resource(source,id,id),null,source.name(),null,song.createdAt()));
@@ -128,7 +128,7 @@ final class SongManagementCatalog {
     private List<Usage> usage(Source source,String id) {
         // Deserialize references; substring matching song IDs would expose false usage matches.
         var mapper=new tools.jackson.databind.ObjectMapper();var result=new ArrayList<Usage>();
-        for(var row:db.queryForList("SELECT p.placement_key,p.draft_payload,r.payload FROM ops_placement p LEFT JOIN ops_release r ON r.placement_key=p.placement_key AND r.version=p.published_version")) {
+        for(var row:db.queryForList("SELECT p.placement_key,p.draft_payload,r.payload FROM ops_placement p LEFT JOIN ops_placement_release r ON r.placement_key=p.placement_key AND r.version=p.published_version")) {
             var expected=source==Source.WORK?"PUBLIC_RELEASE":source==Source.UPLOAD?"UPLOADED":"SAMPLE";
             boolean draft=contains(mapper,Objects.toString(row.get("draft_payload"),""),expected,id);
             boolean published=contains(mapper,Objects.toString(row.get("payload"),""),expected,id);

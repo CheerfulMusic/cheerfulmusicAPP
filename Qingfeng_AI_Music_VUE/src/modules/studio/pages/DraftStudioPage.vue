@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmCreation } from '../../../shared/creation/confirmation'
 import CreationActionBar from '../components/CreationActionBar.vue'
 import LyricLanguagePicker from '../components/LyricLanguagePicker.vue'
 import { isLyricLanguageDraft, lyricLanguageError, selectedLyricLanguage } from '../../../shared/i18n/lyric-language'
@@ -505,9 +506,9 @@ function showPendingLyrics(attempt: LyricAttempt, unknown: boolean) {
   pendingLyrics.value={...attempt,unknown}
   error.value=unknown?lyricOutcomeUnknownMessage:'歌词仍在编写中，可以稍后刷新编写状态。'
 }
-async function checkOriginalLyrics() {
+async function checkOriginalLyrics(reserved=false) {
   const attempt=pendingLyrics.value
-  if(!attempt||composing.value)return
+  if(!attempt||composing.value&&!reserved)return
   const turn=initSequence
   composing.value=true
   error.value=''
@@ -529,7 +530,7 @@ async function checkOriginalLyrics() {
     }
   }catch(e){
     if(alive&&turn===initSequence)error.value=e instanceof Error?e.message:lyricOutcomeUnknownMessage
-  }finally{if(turn===initSequence)composing.value=false}
+  }finally{if(turn===initSequence&&!reserved)composing.value=false}
 }
 async function continueMaking(startNew=false) {
   if(saveSessionOwner.value!==undefined){error.value=saveSessionMessage;return}
@@ -540,11 +541,6 @@ async function continueMaking(startNew=false) {
   const requestedLanguage=selectedLyricLanguage(language.value)
   if(!requestedLanguage){validationError.value=lyricLanguageError;return}
   const replaceKey=startNew&&pendingLyrics.value?.unknown?pendingLyrics.value.key:undefined
-  if(startNew){
-    if(!replaceKey||mode.value==='quick'&&!hasSongReference.value)return
-    if(!(await checkOriginalLyrics())||pendingLyrics.value?.key!==replaceKey)return
-    if(!window.confirm(t(lyricNewRequestConfirmation)))return
-  }
   const chosenStructure=normalizeLyricsStructure(structure.value)
   composing.value=true;error.value='';notice.value='';creditShort.value=false
   continuationFailed.value=false
@@ -552,6 +548,12 @@ async function continueMaking(startNew=false) {
   let writing=false
   let attempt:LyricAttempt|undefined
   try {
+    if(startNew){
+      if(!replaceKey||mode.value==='quick'&&!hasSongReference.value)return
+      if(!(await checkOriginalLyrics(true))||pendingLyrics.value?.key!==replaceKey)return
+      if(!(await confirmCreation({title:t('确认生成歌词'),message:t(lyricNewRequestConfirmation),confirmLabel:t('继续生成歌词')})))return
+      if(!alive||turn!==initSequence)return
+    }
     if(mode.value==='quick'&&!hasSongReference.value){
       if(await blockedQuickCreation()||!alive||turn!==initSequence)return
       quickSession.prepare()
@@ -701,7 +703,7 @@ onBeforeUnmount(()=>{
       <div v-if="error" class="notice error" role="alert"><p>{{ t(error) }} <RouterLink v-if="creditShort" class="text-button" to="/recharge">{{ t('去充值') }}</RouterLink></p><div class="actions">
         <template v-if="conflict&&!quickLocked"><button class="button secondary" type="button" @click="resolveConflict(true)">{{ t('用本机内容继续') }}</button><button class="button secondary" type="button" @click="resolveConflict(false)">{{ t('载入服务器版本') }}</button></template>
         <template v-else-if="pendingLyrics">
-          <button class="button secondary" type="button" :disabled="composing" @click="checkOriginalLyrics">{{ t('核对歌词进度') }}</button>
+          <button class="button secondary" type="button" :disabled="composing" @click="checkOriginalLyrics()">{{ t('核对歌词进度') }}</button>
           <button v-if="pendingLyrics.unknown && (mode==='custom'||hasSongReference)" class="text-button" type="button" :disabled="composing" @click="continueMaking(true)">{{ t('另起一次编写') }}</button>
         </template>
         <template v-else-if="saveSessionOwner!==undefined">
