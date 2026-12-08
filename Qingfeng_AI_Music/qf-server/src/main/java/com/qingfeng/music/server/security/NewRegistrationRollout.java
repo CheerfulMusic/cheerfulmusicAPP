@@ -48,16 +48,29 @@ public final class NewRegistrationRollout implements AutoCloseable {
     }
 
     public String allowedRevision(String locatorHash) {
+        return allowedRevision(locatorHash, false);
+    }
+
+    /** Checks only an explicitly listed contact in the current open policy. */
+    public boolean explicitlyAllows(String locatorHash) {
+        return explicitlyAllowedRevision(locatorHash) != null;
+    }
+
+    String explicitlyAllowedRevision(String locatorHash) {
+        return allowedRevision(locatorHash, true);
+    }
+
+    private String allowedRevision(String locatorHash, boolean explicitOnly) {
         if (locatorHash == null || !CONTACT_HASH.matcher(locatorHash).matches()) return null;
         try {
             // Always consult the primary through the bounded shared connection so a pause takes effect on both APIs.
-            return revisionFor(redis.opsForValue().get(KEY), locatorHash);
+            return revisionFor(redis.opsForValue().get(KEY), locatorHash, explicitOnly);
         } catch (DataAccessException unavailable) {
             return null;
         }
     }
 
-    private static String revisionFor(String policy, String locatorHash) {
+    private static String revisionFor(String policy, String locatorHash, boolean explicitOnly) {
         if (policy == null || policy.length() > MAX_POLICY_LENGTH) return null;
         String[] fields = policy.split("\\|", -1);
         if (fields.length != 5 || !"v1".equals(fields[0]) || !"open".equals(fields[1])
@@ -73,7 +86,9 @@ public final class NewRegistrationRollout implements AutoCloseable {
                 if (!CONTACT_HASH.matcher(hash).matches() || !allowlist.add(hash)) return null;
             }
         }
+        if (allowlist.contains(locatorHash)) return fields[3];
+        if (explicitOnly) return null;
         long cohort = Long.remainderUnsigned(Long.parseUnsignedLong(locatorHash, 0, 16, 16), 100);
-        return allowlist.contains(locatorHash) || cohort < percent ? fields[3] : null;
+        return cohort < percent ? fields[3] : null;
     }
 }

@@ -93,9 +93,13 @@ public final class LogtoAccountRouter {
     private final RecoveryPin recoveryPin;
     private final LogtoCanary recoveryCanary;
     private SharedLoginState sharedGoogleLinks;
+    private NewRegistrationRollout googleRegistrationRollout;
 
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void useSharedGoogleLinks(SharedLoginState state){if(sharedGoogleLinks==null)this.sharedGoogleLinks=state;}
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useGoogleRegistrationRollout(NewRegistrationRollout rollout) { googleRegistrationRollout=rollout; }
 
     public LogtoAccountRouter(String cloudIssuer,String localIssuer,Directory cloud,Directory local,JdbcTemplate db,
             TransactionTemplate tx,LogtoIdentityService identities,LogtoSubjectBridge bridge,LogtoNativeClient localClient,
@@ -166,7 +170,9 @@ public final class LogtoAccountRouter {
                 &&!oldHash.equals(choice.subjectHash());
             if(!verifiedMigration)throw failure(Kind.REVIEW);
         }
-        checkRegistrationAdmission(locator,choice);
+        Function<String,String> googleAdmission=googleRegistrationRollout==null
+            ? newRegistration : googleRegistrationRollout::explicitlyAllowedRevision;
+        checkRegistrationAdmission(locator,choice,googleAdmission);
         var flow=localClient.beginGoogle(credential);
         String verification=localClient.verifyGoogle(flow,connectorId,credential);
         try {
@@ -183,13 +189,13 @@ public final class LogtoAccountRouter {
             }
             return withGoogleSubjectLock(subject,claim->{
                 if(!historicalGoogleEmpty(cloud.google(subject)))throw failure(Kind.REVIEW);
-                confirmNew(locator,choice);
+                confirmNew(locator,choice,googleAdmission);
                 localClient.switchToRegister(flow);
                 return register(locator,choice,()->{
                     if(claim!=null)claim.ensureOwned();
                     localClient.identify(flow,verification);
                 },()->localClient.complete(flow),
-                    user->complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name()));
+                    user->complete(locator,choice,token,browser,user.subject(),user.email(),user.phone(),user.name()),googleAdmission);
             });
         }
         var user=localClient.complete(flow);
@@ -385,17 +391,21 @@ public final class LogtoAccountRouter {
     }
 
     public void confirmNew(Locator contact,Choice selected) {
+        confirmNew(contact,selected,newRegistration);
+    }
+
+    private void confirmNew(Locator contact,Choice selected,Function<String,String> admission) {
         if(!selected.newAccount())throw failure(Kind.REVIEW);
         Kind current=resolve(contact).kind();
         if(current!=Kind.NEW)throw failure(current==Kind.UNKNOWN||current==Kind.BUSY?current:Kind.REVIEW);
-        checkRegistrationAdmission(contact,selected);
+        checkRegistrationAdmission(contact,selected,admission);
     }
 
     private boolean isRegistration(Choice choice) { return choice.newAccount() && choice.owner()==null; }
 
-    private String checkRegistrationAdmission(Locator contact,Choice selected) {
+    private String checkRegistrationAdmission(Locator contact,Choice selected,Function<String,String> admission) {
         if(!isRegistration(selected))return "";
-        String revision=newRegistration.apply(locatorHash(contact));
+        String revision=admission.apply(locatorHash(contact));
         if(revision==null)
             throw new DomainException("LOGIN_REGISTRATION_CLOSED","新用户注册暂未开放，请稍后再试");
         return revision;
@@ -404,8 +414,14 @@ public final class LogtoAccountRouter {
     /** Logto 1.45 creates the provider user when it identifies a Register interaction. */
     public IdentityApi.Session register(Locator locator,Choice choice,Runnable identify,
             Supplier<LogtoNativeClient.VerifiedUser> token,Function<LogtoNativeClient.VerifiedUser,IdentityApi.Session> bind) {
+        return register(locator,choice,identify,token,bind,newRegistration);
+    }
+
+    private IdentityApi.Session register(Locator locator,Choice choice,Runnable identify,
+            Supplier<LogtoNativeClient.VerifiedUser> token,Function<LogtoNativeClient.VerifiedUser,IdentityApi.Session> bind,
+            Function<String,String> admission) {
         if(!isRegistration(choice))throw failure(Kind.REVIEW);
-        String revision=checkRegistrationAdmission(locator,choice);
+        String revision=checkRegistrationAdmission(locator,choice,admission);
         String attempt=UUID.randomUUID().toString().replace("-", "");
         enrollment("attempt",revision,attempt);
         try {
@@ -578,6 +594,10 @@ public final class LogtoAccountRouter {
                 next.issuer(),next.subjectHash(),next.canonicalHash(),next.creator(),next.migratedFrom(),hash);
         }
     }
+    boolean explicitlyAllowsGoogleLink(NewRegistrationRollout enrollment,String email) {
+        return enrollment.explicitlyAllows(locatorHash(Locator.of("email",email)));
+    }
+
     private String locatorHash(Locator key) {
         try {
             Mac mac=Mac.getInstance("HmacSHA256");

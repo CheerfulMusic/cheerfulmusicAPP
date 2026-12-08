@@ -40,6 +40,9 @@ public final class GoogleOAuthFlow {
     private AuthorizationRequestRepository<OAuth2AuthorizationRequest> delegate=new HttpSessionOAuth2AuthorizationRequestRepository();
     private SharedLoginState shared;
     private LogtoCanary canary;
+    private NewRegistrationRollout enrollment;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void useRegistrationRollout(NewRegistrationRollout enrollment){this.enrollment=enrollment;}
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void useCanary(LogtoCanary canary) { this.canary=canary; }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
@@ -140,19 +143,21 @@ public final class GoogleOAuthFlow {
     private boolean saveGoogleLink(HttpServletRequest request,LogtoAccountRouter.GoogleLinkProof proof) {
         String token=CreatorSessionFilter.token(request);
         try {
-            if(token==null || !linkEnabled(proof.locator().value()))return false;
+            var state=googleLinkState(proof.locator().value());
+            if(token==null || state==null)return false;
             byte[] payload=JSON.writeValueAsBytes(proof);
-            canary.state().take(linkBinding(token)).finish(payload,proof.createdAt()+LINK_TTL_MS);
+            state.take(linkBinding(token)).finish(payload,proof.createdAt()+LINK_TTL_MS);
             return true;
         }catch(RuntimeException unavailable){return false;}
     }
 
     /** The proof stays on the server and is only usable by the browser that completed OAuth. */
     public LogtoAccountRouter.GoogleLinkProof googleLink(HttpServletRequest request,String email,String consumeState) {
-        if(!linkEnabled(email))return null;
         String token=CreatorSessionFilter.token(request);
         if(token==null)return null;
-        var claim=canary.state().take(linkBinding(token));
+        var state=googleLinkState(email);
+        if(state==null)return null;
+        var claim=state.take(linkBinding(token));
         byte[] payload=claim.original();
         long expiresAt=0;
         try {
@@ -171,8 +176,11 @@ public final class GoogleOAuthFlow {
         }
     }
 
-    private boolean linkEnabled(String email) {
-        return canary!=null && canary.includes(email) && canary.active();
+    SharedLoginState googleLinkState(String email) {
+        if(canary!=null)return canary.includes(email) && canary.active()?canary.state():null;
+        if(shared==null || enrollment==null || email==null || email.isBlank())return null;
+        var router=logtoRouting.get();
+        return router!=null && router.explicitlyAllowsGoogleLink(enrollment,email)?shared:null;
     }
 
     private static String linkBinding(String token){
@@ -196,7 +204,7 @@ public final class GoogleOAuthFlow {
             if(!googleControlsEmail(email,proof.getEmailVerified(),proof.getClaimAsString("hd")))throw error;
             var routing=logtoRouting.get();
             if(routing==null)throw error;
-            var signed=linkEnabled(email)
+            var signed=googleLinkState(email)!=null
                 ?routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId,true)
                 :routing.signInWithGoogle(token,browser,proof.getSubject(),email,proof.getTokenValue(),localConnectorId);
             return new GoogleSignIn(signed,true);
