@@ -77,7 +77,7 @@ class Release:
             need(self.git('hash-object','--no-filters',str(path))==recorded,'Tracked release operator differs')
         self.backup()
         self.mutex=mutex
-        self.log=path.with_name('live-events.jsonl')
+        self.log=self.path.with_name('live-events.jsonl')
         self.art=dict(jarSha=p['jar']['sha256'],siteSha=p['web']['sha256'],indexSha=p['frontendIndexSha'],brandSha=p['staticFiles'])
         need(re.fullmatch(DIGEST,self.art['indexSha'])
              and all(re.fullmatch(r'brand/[A-Za-z0-9_.-]+\.(?:js|css)',name) and re.fullmatch(DIGEST,digest)
@@ -194,9 +194,22 @@ class Release:
     def route(self,action,node,target):
         self.safe()
         alb=checked(self.plan['alb'])
-        for op in ('dry-'+action,action):
-            command([sys.executable,'-B',str(alb),op,node],seconds=175)
-        need(self.position()==target,'ALB weights not confirmed')
+        command([sys.executable,'-B',str(alb),'dry-'+action,node],seconds=175)
+        try:
+            command([sys.executable,'-B',str(alb),action,node],seconds=175)
+        except (RuntimeError,subprocess.TimeoutExpired) as error:
+            try:
+                actual=self.position()
+            except (RuntimeError,subprocess.TimeoutExpired):
+                raise UncertainOperation('ALB operation and readback unconfirmed; preserve the lock') from error
+            if actual!=target:
+                raise UncertainOperation('ALB mutation did not confirm the expected weights; preserve the lock') from error
+        try:
+            actual=self.position()
+        except (RuntimeError,subprocess.TimeoutExpired) as error:
+            raise UncertainOperation('ALB readback failed after mutation; preserve the lock') from error
+        if actual!=target:
+            raise UncertainOperation('ALB weights not confirmed; preserve the lock')
         self.note('ALB '+action+' '+node,list(target))
 
     def policy(self):
@@ -261,14 +274,23 @@ class Release:
         for n in reversed(attempted):
             peer='B' if n=='A' else 'A'
             index=('A','B').index(n);pos=self.position()
-            need(pos[1-index]==100,'Rollback needs a healthy full-weight peer')
+            if pos[1-index]!=100:
+                need(pos[index]==100,'Rollback needs a healthy full-weight peer')
+                self.node(peer,'pre')
+                self.route('restore',peer,(100,100))
+                pos=(100,100)
             if pos[index] not in (0,100):
                 self.route('restore',n,(100,100));pos=(100,100)
             if pos[index]!=0:
                 self.route('drain',n,(0,100) if n=='A' else (100,0))
             self.note('application rollback '+n,self.node(n,'rollback'))
             self.route('restore',n,(100,100))
-        self.note('rollback-and-health-confirmed',list(self.position()))
+        for index,node in enumerate(self.nodes):
+            if self.position()[index]!=100:
+                self.node(node,'pre')
+                self.route('restore',node,(100,100))
+        need(self.position()==(100,100),'Rollback did not recover the full healthy ALB baseline')
+        self.note('rollback-and-health-confirmed',[100,100])
 
     def publish(self):
         self.preview()
