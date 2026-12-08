@@ -716,7 +716,7 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
             <p v-if="cardFailed" class="notice error" role="alert">{{ t('分享图卡生成失败。') }}</p>
             <p v-if="cardHandoffUnavailable" role="status">{{ t('系统分享未能接收图片。请下载海报并复制链接。') }}</p>
             <div class="international-card-share-actions">
-              <button v-if="cardShareData" type="button" class="international-card-primary" :disabled="sharing"
+              <button v-if="cardShareData && (!desktopWeb || cardMode === 'instagram')" type="button" class="international-card-primary" :disabled="sharing"
                 @click="sendShareCard">{{ t(cardMode === 'instagram' ? '分享快拍图片' : '分享图卡') }}</button>
               <button v-else-if="cardFailed" type="button" class="international-card-primary" @click="makeShareCard">{{ t('重试') }}</button>
               <button v-if="shareCard && (insideWechat || iosPosterShare)" type="button" class="international-card-primary" :disabled="sharing"

@@ -520,12 +520,16 @@ describe('share panel state and poster lifecycle', () => {
     expect(mocks.youtubeAccount).not.toHaveBeenCalled()
   })
 
-  it('shares the real image and full short link when More Options is used', async () => {
+  it('keeps desktop poster and Instagram DM links without a duplicate card share button', async () => {
     const share = vi.fn().mockResolvedValue(undefined)
     const canShare = vi.fn(() => true)
-    vi.stubGlobal('navigator', { share, canShare })
+    vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0', share, canShare })
     mocks.get.mockResolvedValue(active(token, '米仓山', shortCode))
     mount(); await flush()
+    expect(button('分享图卡', richCard())).toBeUndefined()
+    expect(richCard().querySelector('a[download]')?.textContent?.trim()).toBe('下载海报')
+    expect(richCard().querySelector('a[href="https://www.instagram.com/direct/new/"]')?.textContent?.trim())
+      .toBe('复制链接并打开 IG 私信')
     button('更多选项', channelGrid()).click()
     const expected = {
       title: '米仓山 · 公开艺名',
@@ -911,7 +915,7 @@ describe('share panel system actions', () => {
     vi.stubGlobal('navigator', { share, canShare: () => true, clipboard: { writeText } })
     mocks.get.mockResolvedValue(active())
     mount(); await flush()
-    button('Share card', richCard()).click(); await flush()
+    button('More Options', channelGrid()).click(); await flush()
     expect(share).toHaveBeenCalledOnce()
     expect(writeText).not.toHaveBeenCalled()
     expect(button('Share card', richCard())).toBeUndefined()
