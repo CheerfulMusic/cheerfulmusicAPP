@@ -37,10 +37,10 @@ class GoogleExistingAccountLinkTest {
         var db=new JdbcTemplate(source);
         db.execute("CREATE TABLE logto_login_route(locator_hash VARCHAR(64) PRIMARY KEY, issuer VARCHAR(200), "+
             "subject_hash VARCHAR(64),canonical_hash VARCHAR(64),creator_id VARCHAR(36),migrated_from_hash VARCHAR(64),verified_at TIMESTAMP)");
-        for(String table:List.of("creator_oidc_identity","creator_phone_binding","creator_google_identity")) {
-            db.execute("CREATE TABLE "+table+"(subject_hash VARCHAR(64) PRIMARY KEY,creator_id VARCHAR(36))");
+        for(String table:List.of("creator_oidc_identity","creator_phone_binding","creator_google_identity","creator_authing_identity")) {
+            db.execute("CREATE TABLE "+table+"(subject_hash VARCHAR(64) PRIMARY KEY,creator_id VARCHAR(36),email VARCHAR(320))");
         }
-        db.update("INSERT INTO creator_oidc_identity VALUES(?,?)",nativeHash,OWNER);
+        db.update("INSERT INTO creator_oidc_identity(subject_hash,creator_id,email) VALUES(?,?,?)",nativeHash,OWNER,EMAIL);
         var key=new byte[32];
         var mac=Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(key,"HmacSHA256"));
