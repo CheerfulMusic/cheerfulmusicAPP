@@ -7,7 +7,6 @@ const open = ref(false), root = ref<HTMLElement>(), trigger = ref<HTMLButtonElem
 const route = useRoute()
 const items = [
   { title:'邀请有礼', detail:'邀请新用户首次登录，送19积分', to:'/account#invite-rewards', icon:'♧' },
-  { title:'发布到广场', detail:'发布到广场送2积分', to:'/works', icon:'↗' },
   { title:'改善建议', detail:'改善建议送10-100积分', to:'/help#feedback', icon:'✎' },
 ]
 function close() { open.value = false }

@@ -6,7 +6,7 @@ import HelpPage from '../src/app/pages/HelpPage.vue'
 import RewardsMenu from '../src/shared/ui/RewardsMenu.vue'
 
 describe('credit rewards menu', () => {
-  it('opens all three destinations and closes on Escape and outside clicks', async () => {
+  it('shows invite and feedback rewards and closes on Escape and outside clicks', async () => {
     const router = createRouter({history:createMemoryHistory(),routes:[{path:'/:pathMatch(.*)*',component:{template:'<div />'}}]})
     await router.push('/'); await router.isReady()
     const wrapper = mount(RewardsMenu,{attachTo:document.body,global:{plugins:[router]}})
@@ -14,10 +14,10 @@ describe('credit rewards menu', () => {
     await button.trigger('click')
     expect(button.attributes('aria-expanded')).toBe('true')
     const links=wrapper.findAll('nav a')
-    expect(links).toHaveLength(3)
-    expect(links.map(a=>a.attributes('href'))).toEqual(['/account#invite-rewards','/works','/help#feedback'])
+    expect(links).toHaveLength(2)
+    expect(links.map(a=>a.attributes('href'))).toEqual(['/account#invite-rewards','/help#feedback'])
     expect(wrapper.text()).toContain('送19积分')
-    expect(wrapper.text()).toContain('送2积分')
+    expect(wrapper.text()).not.toContain('发布到广场')
     expect(wrapper.text()).toContain('送10-100积分')
     document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
     await wrapper.vm.$nextTick()
