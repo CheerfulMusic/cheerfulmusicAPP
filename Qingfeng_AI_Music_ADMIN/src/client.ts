@@ -108,7 +108,7 @@ export function serverClient(): OperationsClient {
     logout: () => call<void>('/auth/logout', 'POST'),
     songManagement: {
       capabilities: () => call('/songs/capabilities'),
-      list: (filters, page) => call('/songs?' + new URLSearchParams({ q: filters.q, source: filters.source, status: filters.status, page: String(page), ...(filters.after ? { after: filters.after } : {}), ...(filters.before ? { before: filters.before } : {}) })),
+      list: (filters, page) => call('/songs?' + new URLSearchParams({ q: filters.q, user: filters.user || '', source: filters.source, status: filters.status, page: String(page), ...(filters.after ? { after: filters.after } : {}), ...(filters.before ? { before: filters.before } : {}) })),
       detail: song => call(managedSongPath(song)),
       tasks: song => call(managedSongPath(song) + '/tasks'),
       audit: song => call(managedSongPath(song) + '/audit'),

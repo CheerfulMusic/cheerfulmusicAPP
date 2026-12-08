@@ -116,6 +116,7 @@ final class PayPalMemberships {
             var plan=StripeMemberships.plans(annual).stream().filter(p->p.code().equals(code)).findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST));
             String price=planId(plan.code());var quotation=payments.gateway().membershipPlan(price);
             require("ACTIVE".equals(text(quotation,"status")));verifyPlan(quotation,price,plan.priceMinor(),annual);
+            requirePurchasePreferences(quotation);
             a=tx.execute(t->{
                 lock(owner);requireNoGift(owner);MembershipChannelReservations.requireOtherChannelFree(db,owner,true);
                 require(rows("owner_id=? AND active_owner IS NOT NULL",owner).isEmpty());
@@ -130,7 +131,7 @@ final class PayPalMemberships {
         JsonNode remote=reconcile(a);
         // Background receipt failures may be retried, but must never authorize a different price.
         var current=rows("id=?",a.id).get(0);require(!current.cancelling);
-        verifySubscription(current,remote);
+        verifyPurchaseSubscription(current,remote);
         require("APPROVAL_PENDING".equals(text(remote,"status")));
         return Map.of("checkoutUrl",payments.gateway().membershipApproval(remote),"checkoutId",a.id);
     }
@@ -151,8 +152,11 @@ final class PayPalMemberships {
         var control=lifecycle().control(id,owner);
         if(control.cancelled())return;
         require(a.subscription!=null);
-        var remote=payments.gateway().membership(a.subscription);verifySubscription(a,remote);
-        if(control.merchant()&&Set.of("APPROVAL_PENDING","APPROVED").contains(text(remote,"status"))&&!lifecycle().requestCompletion(id,owner))return;
+        var remote=payments.gateway().membership(a.subscription);
+        if(control.merchant()&&Set.of("APPROVAL_PENDING","APPROVED").contains(text(remote,"status"))) {
+            verifyPurchaseSubscription(a,remote);
+            if(!lifecycle().requestCompletion(id,owner))return;
+        } else verifySubscription(a,remote);
         reconcile(rows("id=?",id).get(0));
     }
     Map<String,String> resumeCheckout(CreatorPrincipal principal,String id) {
@@ -161,7 +165,7 @@ final class PayPalMemberships {
         var a=rows("id=? AND owner_id=? AND active_owner=?",id,owner,owner).stream().findFirst().orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
         require(a.subscription!=null && "APPROVAL_PENDING".equals(a.state));
         require(!lifecycle().control(id,owner).cancelled());
-        var remote=payments.gateway().membership(a.subscription);verifySubscription(a,remote);
+        var remote=payments.gateway().membership(a.subscription);verifyPurchaseSubscription(a,remote);
         require("APPROVAL_PENDING".equals(text(remote,"status")));
         var last=remote.path("billing_info").path("last_payment");require(last.isMissingNode()||last.isNull());
         // Only an explicit buyer action resumes the same unapproved contract. Keep the cross-channel reservation.
@@ -203,6 +207,9 @@ final class PayPalMemberships {
             if(lifecycle().control(a.id,a.owner).cancelled())return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","CANCELLED");
             if(!a.created.plusSeconds(172800).isAfter(Instant.now())) {markManual(a);return new tools.jackson.databind.ObjectMapper().createObjectNode().put("status","MANUAL");}
             requireCheckoutOpen();
+            var quotation=gateway.membershipPlan(a.planId);
+            require("ACTIVE".equals(text(quotation,"status")));verifyPlan(quotation,a.planId,a.minor,annual(a.plan));
+            requirePurchasePreferences(quotation);
             boolean controlled=lifecycle().control(a.id,a.owner).merchant();
             String returnPage=env.getProperty("qingfeng.paypal.memberships.return-url","https://cheerfulmusic.com/recharge");
             JsonNode created=controlled?gateway.createMembership(a.id,a.planId,returnPage,true):gateway.createMembership(a.id,a.planId,returnPage);
@@ -217,7 +224,7 @@ final class PayPalMemberships {
         JsonNode sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
         var control=lifecycle().control(a.id,a.owner);
         if(!checkoutPaused()&&control.merchant()&&control.completionRequested()&&!control.cancelled()&&!a.cancelling&&"APPROVED".equals(text(sub,"status"))) {
-            verifySubscription(a,sub);
+            verifyPurchaseSubscription(a,sub);
             if(!lifecycle().claimActivation(a.id,a.owner))return sub;
             gateway.activateMembership(a.subscription);sub=gateway.membership(a.subscription);verifySubscriptionIdentity(a,sub);
         }
@@ -413,6 +420,25 @@ final class PayPalMemberships {
         verifySubscriptionIdentity(a,sub);
         var plan=sub.path("plan");if(plan.isMissingNode())plan=payments.gateway().membershipPlan(a.planId);
         verifyPlan(plan,plan.has("id")?a.planId:null,a.minor,annual(a.plan));
+    }
+    /** New-charge policy must not prevent settling an already verified paid receipt or cancelling renewal. */
+    private void verifyPurchaseSubscription(Attempt a,JsonNode sub) {
+        verifySubscription(a,sub);
+        var current=payments.gateway().membershipPlan(a.planId);
+        verifyPlan(current,a.planId,a.minor,annual(a.plan));
+        requirePurchasePreferences(current);
+        // An inline snapshot may omit inherited preferences; any explicit preferences must also be safe.
+        if(sub.path("plan").has("payment_preferences"))requirePurchasePreferences(sub.path("plan"));
+    }
+    private static void requirePurchasePreferences(JsonNode plan) {
+        var preferences=plan.path("payment_preferences");
+        var outstanding=preferences.path("auto_bill_outstanding");
+        var threshold=preferences.path("payment_failure_threshold");
+        // PayPal defaults omitted values to outstanding billing enabled and a zero failure threshold.
+        if(!outstanding.isBoolean()||outstanding.asBoolean()||!threshold.isIntegralNumber()||!"1".equals(threshold.toString())) {
+            log.warn("PayPal membership purchase blocked: unsupported payment preferences");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 订阅付款配置需核对，请选择其他方式或稍后重试");
+        }
     }
     static void verifyPlan(JsonNode plan,String expected,int amount) {
         verifyPlan(plan,expected,amount,false);

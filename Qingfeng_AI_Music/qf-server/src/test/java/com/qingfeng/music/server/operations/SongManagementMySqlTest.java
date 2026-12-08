@@ -32,8 +32,12 @@ class SongManagementMySqlTest {
                 new ClassPathResource("db/operations/V3__uploaded_tracks.sql"),
                 new ClassPathResource("db/operations/V6__uploaded_track_library.sql")).execute(source);
         db.execute("ALTER TABLE ops_uploaded_track CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        db.update("INSERT INTO music_work VALUES ('private','owner','未公开歌曲👋',CURRENT_TIMESTAMP,NULL)");
+        db.execute("CREATE TABLE lyric_revision(id VARCHAR(80),work_id VARCHAR(80),lyrics TEXT,created_at TIMESTAMP)");
+        SongManagementTestSchema.extend(db);
+        db.update("INSERT INTO music_work(id,owner_id,title,created_at,deleted_at) VALUES ('private','owner','未公开歌曲👋',CURRENT_TIMESTAMP,NULL)");
         db.update("INSERT INTO artist_profile VALUES ('owner','艺人')");
+        db.update("INSERT INTO media_asset(id,work_id) VALUES ('private-audio','private')");
+        db.update("INSERT INTO creator_oidc_identity VALUES ('owner','真实昵称','Owner@example.test')");
         db.update("INSERT INTO ops_uploaded_track(id,title,artist,lyrics,storage_key,uploaded_by,uploaded_at) VALUES ('upload','后台歌曲','','歌词','oss:imports/v1/song.wav','staff',CURRENT_TIMESTAMP)");
         var media=mock(com.qingfeng.music.media.api.MediaApi.class);
         when(media.list("owner","private")).thenReturn(List.of());
@@ -42,6 +46,9 @@ class SongManagementMySqlTest {
         assertTrue(all.stream().anyMatch(s->s.id().equals("private")&&s.title().equals("未公开歌曲👋")));
         assertTrue(all.stream().anyMatch(s->s.id().equals("upload")));
         assertEquals("private",catalog.list("艺人","WORK","PRIVATE",null,null,0).items().get(0).id());
+        assertEquals("private",catalog.list("","owner@example.test","WORK","",null,null,0).items().get(0).id());
+        db.update("UPDATE media_asset SET finalized_title='确认歌名👋' WHERE id='private-audio'");
+        assertEquals("确认歌名👋",catalog.list("确认歌名","WORK","",null,null,0).items().get(0).title());
         assertEquals("upload",catalog.list("后台歌曲","UPLOAD","",null,null,0).items().get(0).id());
         assertFalse(catalog.list("","SAMPLE","PUBLIC",null,null,0).items().isEmpty());
         var empty=catalog.detail(SongManagementCatalog.Source.WORK,"private");

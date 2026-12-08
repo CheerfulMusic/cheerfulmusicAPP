@@ -27,6 +27,7 @@ class PayPalMembershipsTest {
     int creates,cancels;long amount=990;
     String billingPlanId="P-BASIC",interval="MONTH";int planPriceMinor=990;
     final Map<String,JsonNode> history=new LinkedHashMap<>();
+    final ObjectNode paymentPreferences=json.createObjectNode().put("auto_bill_outstanding",false).put("payment_failure_threshold",1);
     Instant anchor=Instant.now().truncatedTo(ChronoUnit.SECONDS).minusSeconds(300),paidAt=anchor.plusSeconds(20);
     Instant next=anchor.atZone(ZoneOffset.UTC).plusMonths(1).toInstant();
     @BeforeEach void setup() {
@@ -68,6 +69,7 @@ class PayPalMembershipsTest {
         var cycle=p.putArray("billing_cycles").addObject().put("tenure_type","REGULAR").put("total_cycles",0);
         cycle.putObject("frequency").put("interval_unit",interval).put("interval_count",1);
         cycle.putObject("pricing_scheme").putObject("fixed_price").put("currency_code","USD").put("value",java.math.BigDecimal.valueOf(planPriceMinor,2).toPlainString());
+        p.set("payment_preferences",paymentPreferences.deepCopy());
         return p;
     }
     @Test void inclusivePaypalTaxKeepsThePlanAtNineNinetyAndExclusiveTaxIsRejected() {
