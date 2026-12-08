@@ -10,22 +10,29 @@ import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.web.AuthorizationRequestRepository;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.test.util.ReflectionTestUtils;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class LogtoAuthorizationRequestTest {
     private static final String REDIRECT="http://127.0.0.1:5173/api/public/auth/logto/callback";
+    private static final String ISSUER="https://auth.example.test/oidc";
 
     private LogtoOAuthFlow flow(){
         return flow("");
     }
     private LogtoOAuthFlow flow(String appleIdpName){
+        return flow(appleIdpName,null,false,null);
+    }
+    private LogtoOAuthFlow flow(String appleIdpName,LogtoIdentityService legacy,boolean nativeRouting,
+                                LogtoOAuthFlow.HostedCloudSignIn hosted){
         var identity=mock(IdentityApi.class);
         when(identity.resolve("creator-session")).thenReturn(Optional.of("creator-1"));
         var registration=ClientRegistration.withRegistrationId("logto")
@@ -39,7 +46,7 @@ class LogtoAuthorizationRequestTest {
             .issuerUri("https://auth.example.test/oidc")
             .userInfoUri("https://auth.example.test/oidc/me")
             .userNameAttributeName("sub").build();
-        return new LogtoOAuthFlow(identity,null,"https://auth.example.test/oidc",registration,appleIdpName);
+        return new LogtoOAuthFlow(identity,legacy,ISSUER,registration,appleIdpName,nativeRouting,hosted);
     }
     private MockHttpServletRequest request(){
         var request=new MockHttpServletRequest("POST","/api/public/auth/logto/start");
@@ -126,5 +133,40 @@ class LogtoAuthorizationRequestTest {
             assertEquals("INVALID_LOGTO_IDENTIFIER",error.code());
             assertNull(request.getSession(false));
         }
+    }
+
+    @Test @SuppressWarnings("unchecked")
+    void fullRoutingHostedCallbackUsesOnlyExistingCloudHook() {
+        var legacy=mock(LogtoIdentityService.class);
+        var hosted=mock(LogtoOAuthFlow.HostedCloudSignIn.class);
+        assertEquals("LOGTO_USE_SITE_LOGIN",assertThrows(DomainException.class,
+            ()->flow("",legacy,true,null).start(request(),new MockHttpServletResponse())).code());
+        var flow=flow("",legacy,true,hosted);
+        var repository=(AuthorizationRequestRepository<OAuth2AuthorizationRequest>)ReflectionTestUtils.getField(flow,"requests");
+        var authentication=mock(Authentication.class);
+        var principal=mock(OidcUser.class);
+        when(authentication.getPrincipal()).thenReturn(principal);
+        when(principal.getClaim("email_verified")).thenReturn(true);
+        when(principal.getEmail()).thenReturn("person@example.test");
+        for(String subject:List.of("bound-cloud-subject","unbound-cloud-subject")) {
+            when(principal.getSubject()).thenReturn(subject);
+            var start=request();
+            var state=query(flow.start(start,new MockHttpServletResponse())).get("state");
+            var callback=new MockHttpServletRequest("GET",LogtoOAuthFlow.CALLBACK);
+            callback.setSession(start.getSession());
+            callback.setCookies(new Cookie("QF_SESSION","creator-session"));
+            callback.setParameter("state",state);
+            assertNotNull(repository.removeAuthorizationRequest(callback,new MockHttpServletResponse()));
+            var session=when(hosted.signIn("creator-session","creator-1",ISSUER,subject,"person@example.test",null,null));
+            boolean linked=subject.startsWith("bound");
+            if(linked)session.thenReturn(new IdentityApi.Session("new-session","creator-1"));
+            else session.thenThrow(new DomainException("LOGIN_ACCOUNT_REVIEW","账号需核验"));
+            var response=new MockHttpServletResponse();
+            ReflectionTestUtils.invokeMethod(flow,"success",callback,response,authentication);
+            assertEquals(linked?"/account?logto=success":"/account?logto=verification_required",response.getRedirectedUrl());
+            assertEquals(linked,response.getHeaders("Set-Cookie").stream().anyMatch(value->value.startsWith("QF_SESSION=")));
+            verify(hosted).signIn("creator-session","creator-1",ISSUER,subject,"person@example.test",null,null);
+        }
+        verifyNoInteractions(legacy);
     }
 }
