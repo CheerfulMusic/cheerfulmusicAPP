@@ -1,5 +1,6 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '此版本已发布到广场，请先设为私密再修改歌名。': 'Make this version private before renaming it.',
   '让这首歌，有自己的旋律': 'Give your song a melody',
   '准备好写成歌词了吗？': 'Ready to turn your idea into lyrics?',
   '确认后，开始为你的歌词谱曲与演唱。': 'Confirm to turn your lyrics into music and vocals.',

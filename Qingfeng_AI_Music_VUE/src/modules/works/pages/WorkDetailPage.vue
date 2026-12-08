@@ -2,7 +2,7 @@
 import { t, formatDate } from '../../../shared/i18n/index'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
-import { loadWork, saveWork, type Work } from '../../studio'
+import { loadWork, type Work } from '../../studio'
 import CoverEditor from '../components/CoverEditor.vue'
 import {coverUrl,loadCovers,type CoverState} from '../api/covers'
 import CreationSettingsSummary from '../components/CreationSettingsSummary.vue'
@@ -31,6 +31,7 @@ import { showLoginDialog } from '../../../shared/identity/login-dialog'
 import MusicGenerationDialog from '../components/MusicGenerationDialog.vue'
 import { songSettings } from '../model/song-settings'
 import { songBaseTitle, songVersionTitle } from '../model/song-title'
+import { renameAudioTitle } from '../api/detail'
 import { awaitingFinalization, readContinuation, saveContinuation, type ContinuationDraft } from '../model/song-finalization'
 import {restoreRemakeSettings} from '../model/remake-settings'
 import { ApiError,currentCreatorId,requestJson } from '../../../shared/http/api-client'
@@ -139,13 +140,15 @@ const playbackTitle = computed(() => songVersionTitle(songTitle.value, songVersi
 const sharedWorkTitle = computed(() => work.value?.title === songTitle.value ? songTitle.value : undefined)
 async function renameSong(title: string) {
   const current = work.value
-  if (!current || asset.value?.origin !== 'GENERATED' || asset.value.finalizedTitle) return
+  const recording = asset.value
+  if (!current || !recording || !canRenameSong.value) throw new Error(t('此版本已发布到广场，请先设为私密再修改歌名。'))
   const turn = sequence
-  const saved = await saveWork({
-    recipient: current.recipient, occasion: current.occasion, story: current.story, message: current.message,
-    style: current.style, title, vocalGender: current.vocalGender || 'AUTO',
-  }, current)
-  if (turn === sequence) work.value = saved
+  const saved = await renameAudioTitle(current.id,recording.id,current.version,recording.finalizedTitle ?? null,title)
+  if (turn === sequence) {
+    work.value = saved.work
+    finalizedAsset.value = saved.asset
+    if (asset.value?.id === recording.id) asset.value = saved.asset
+  }
 }
 const versionNumbers = ref<ReadonlyMap<string, number>>(new Map())
 const finalizedAsset = ref<AudioAsset>()
@@ -237,6 +240,8 @@ const stageName = ref('')
 let publicationStateRequest = 0
 const resumePublication = computed(() => route.query.show === 'publication' || route.query.show === 'discover')
 const visibleRelease = computed(() => publicationState.value?.published ? publicationState.value.song : null)
+const canRenameSong = computed(() => asset.value?.origin === 'GENERATED' && !!publicationState.value
+  && !(publicationState.value.song?.assetId === asset.value.id && publicationState.value.song.onDiscover))
 const publicationMatches = computed(() => {
   const song = visibleRelease.value
   return song && song.assetId === asset.value?.id && song.title === songTitle.value.trim()
@@ -741,7 +746,7 @@ async function backToStory(){
     <p v-if="pendingTask&&!generationOpen&&!quickBusy&&(!quickJourney||asset)" class="notice" role="status">{{ t(audioArchiveMessage(pendingTask.status,pendingTask.errorCode,!!pendingTask.previewAssetId)||generationProblem(pendingTask.errorCode)||'音乐正在后台制作，可以继续浏览，稍后回来查看。') }} <button class="text-button" @click="showProgress">{{ t('查看生成进度') }}</button></p>
     <section v-if="latestFailure&&!pendingTask" class="notice" role="status"><p>{{ t(audioArchiveMessage(latestFailure.status,latestFailure.errorCode,!!latestFailure.previewAssetId)||generationProblem(latestFailure.errorCode)||'音乐服务未完成这次创作，歌词和设置已保留。') }}</p><button v-if="latestFailure.errorCode==='AUDIO_ARCHIVE_FAILED'" class="button secondary" :disabled="submitting" @click="retryArchive(latestFailure)">{{ t('仅重试保存音频') }}</button></section>
     <GenerationRecovery v-if="pendingTask?.status==='SUBMISSION_UNKNOWN'" :task="pendingTask" :busy="submitting" @refresh="refreshTasks" @close="closeChecking(pendingTask)"/>
-    <SongResult v-if="asset" :work="work" :asset="asset" :title="songTitle" :version="songVersion" :rename-song="renameSong" :cover="artwork" :pending="!!pendingTask" :checking="submissionUnknown" :busy="submitting||quickBusy||!tasksReady||taskReadIssue||!quickChecked||quickReadIssue||(!pendingTask&&!submissionUnknown&&(!modelReady||!generationLyricsReady))" :lyrics="giftRevision?.lyrics||''" :language="giftRevision?.language" :section-open="sectionOpen" :publication-label="awaitingFinalization(asset) ? undefined : publicationLabel" :publication-action="publicationAction" :publication-busy="publicationBusy || !publicationCoverReady || finalizationPending" :can-replace-publication="canReplacePublication"
+    <SongResult v-if="asset" :work="work" :asset="asset" :title="songTitle" :version="songVersion" :rename-song="renameSong" :can-rename="canRenameSong" :cover="artwork" :pending="!!pendingTask" :checking="submissionUnknown" :busy="submitting||quickBusy||!tasksReady||taskReadIssue||!quickChecked||quickReadIssue||(!pendingTask&&!submissionUnknown&&(!modelReady||!generationLyricsReady))" :lyrics="giftRevision?.lyrics||''" :language="giftRevision?.language" :section-open="sectionOpen" :publication-label="awaitingFinalization(asset) ? undefined : publicationLabel" :publication-action="publicationAction" :publication-busy="publicationBusy || !publicationCoverReady || finalizationPending" :can-replace-publication="canReplacePublication"
       :finalize-ready="canFinalize(asset)" :has-continuation="!!continuation" @finalize="openFinalization()" @unsaved="unsavedLine=$event"
       @gift="sendGift" @premium="premiumOpen=true" @publish="openSongPublication(publicationAction === '设为私密' ? 'private' : 'publish')" @replace-publication="openSongPublication('publish')" @regenerate="openMusicAdjustment" @cover="openCover" @edit="openSection"/>
     <p v-if="asset && awaitingFinalization(asset) && unsavedLine" class="notice" role="status">{{ t('请先用改后的歌词生成新版，或取消歌词修改，再确认定稿。') }}</p>

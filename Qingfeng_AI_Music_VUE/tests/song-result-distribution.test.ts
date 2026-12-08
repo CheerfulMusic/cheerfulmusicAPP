@@ -9,6 +9,7 @@ import { setLocale } from '../src/shared/i18n'
 vi.mock('../src/modules/distribution/api', () => ({
   distributionFormal: true, distributionPublicEntry: true, distributionServerPreview: false,
 }))
+vi.mock('../src/shared/identity/music-membership', () => ({ allowMusicAdjustment:async()=>true,memberMusicLocked:()=>false }))
 
 afterEach(() => setLocale('zh-CN'))
 const work = { id: 'work-a', title: '晚风', recipient: '', occasion: '', story: '', message: '', style: '',
@@ -24,11 +25,26 @@ async function result(finalized = true) {
   await router.push('/works/work-a')
   const view = mount(SongResult, {
     props: { work, asset: finalized ? { ...recording, finalizedTitle: work.title } : recording,
-      title: work.title, renameSong: vi.fn(), publicationAction: '发布到广场' },
+      title: work.title, renameSong: vi.fn(), canRename:true, publicationAction: '发布到广场' },
     global: { plugins: [createPinia(), router], stubs: { SyncedLyrics: true, AudioPreparation: true } },
   })
   return { view, router }
 }
+
+it('allows renaming a private finalized recording, hides it on publication and restores it when private', async () => {
+  const {view}=await result()
+  try {
+    await view.get('.song-rename-button').trigger('click')
+    await Promise.resolve()
+    await view.get('#result-title-input').setValue('夜色里的风')
+    await view.get('.song-title-form').trigger('submit')
+    expect(view.props('renameSong')).toHaveBeenCalledWith('夜色里的风')
+    await view.setProps({canRename:false})
+    expect(view.find('.song-rename-button').exists()).toBe(false)
+    await view.setProps({canRename:true})
+    expect(view.find('.song-rename-button').exists()).toBe(true)
+  } finally {view.unmount()}
+})
 
 it('opens distribution for the selected recording and follows version changes', async () => {
   const { view, router } = await result()

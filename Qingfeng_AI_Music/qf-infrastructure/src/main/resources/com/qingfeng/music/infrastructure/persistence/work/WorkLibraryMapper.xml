@@ -77,7 +77,7 @@
       (SELECT COUNT(*) FROM lyric_revision l WHERE l.work_id=w.id AND l.work_version=w.version) AS lyric_count,
       c.cover_id,m.id AS audio_id,m.origin AS audio_origin,
       COALESCE(t.title,
-        CASE WHEN w.title='照片创作' THEN
+        CASE WHEN w.title IN ('照片创作','照片生成','照片写歌') THEN
           (SELECT l.title FROM lyric_revision l WHERE l.work_id=w.id AND l.work_version=w.version
            ORDER BY l.created_at DESC,l.id DESC LIMIT 1)
         END,

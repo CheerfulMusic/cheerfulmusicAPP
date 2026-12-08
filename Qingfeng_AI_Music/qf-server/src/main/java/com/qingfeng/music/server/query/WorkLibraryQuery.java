@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
 public final class WorkLibraryQuery {
     public record Item(WorkApi.Work work, String status, String audioId, String audioOrigin, String songTitle,
                        String coverId, String videoId, String videoState, boolean awaitingFinalization,
-                       WorkSearchEvidence evidence) {}
+                       WorkSearchEvidence evidence, String finalizedTitle) {}
 
     private final WorkApi works;
     private final WorkLibraryMapper mapper;
@@ -73,7 +73,8 @@ public final class WorkLibraryQuery {
             boolean awaitingFinalization = "GENERATED".equals(row.audioOrigin()) && recording != null
                 && recording.finalizationRequired && recording.finalizedTitle == null;
             return new Item(work, status(row), row.audioId(), row.audioOrigin(), row.songTitle(),
-                row.coverId(), row.videoId(), row.videoState(), awaitingFinalization, evidence.get(work.id()));
+                row.coverId(), row.videoId(), row.videoState(), awaitingFinalization, evidence.get(work.id()),
+                recording == null ? null : recording.finalizedTitle);
         }).toList();
     }
 

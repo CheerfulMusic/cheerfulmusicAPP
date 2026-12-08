@@ -12,6 +12,8 @@ export interface GenerationTask { id: string; revisionId: string; requestKey?:st
 export const closeTaskChecking=(work:string,task:string)=>call<GenerationTask>(`app/works/${work}/generations/${task}/close-checking`,'POST',{acknowledge:true})
 async function call<T>(path: string, method = 'GET', body?: unknown) { await ensureCreator(); return requestJson<T>(path, method, body) }
 export const listRevisions = (work: string) => call<Revision[]>(`app/works/${work}/lyrics`)
+export const renameAudioTitle = (work:string,asset:string,workVersion:number,previousTitle:string|null,title:string) =>
+  call<{asset:AudioAsset;work:import('../../studio').Work}>(`app/works/${work}/audio/${asset}/title`,'PUT',{workVersion,previousTitle,title})
 export async function generateLyrics(work: string, workVersion: number, requestKey: string, language: string, instructions = '', baseRevisionId?: string, structure?: LyricsStructure, rewriteSource?: string) {
   await ensureCreator()
   const owner = currentCreatorId()

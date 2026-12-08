@@ -98,6 +98,7 @@ public final class OpenAiLyricsWriter implements LyricsWriter {
                 用户明确补充的信息可以写进歌词。只用照片时，可写观察与想象，不冒充真实经历。
                 给出非空的 plan.suggestedArrangement，简明说明曲风、节奏和配器，演唱声音只填入 vocalGender。
                 """;
+            prompt += com.qingfeng.music.lyrics.application.PhotoLyricsWriter.TITLE_INSTRUCTION;
             var parts = new ArrayList<Map<String, Object>>(jpegs.size() + 1);
             parts.add(Map.of("type","input_text","text",content));
             for (byte[] jpeg : jpegs) {

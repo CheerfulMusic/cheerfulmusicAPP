@@ -26,7 +26,7 @@ vi.mock('../src/modules/studio/components/QuickCreationProgress.vue',async()=>{
  return {default:defineComponent({emits:['busy','resolved','checked'],setup(_,ctx){const message=ref('正在核对创作进度');onMounted(async()=>{try{const result=await api.quick();message.value=result?'正在制作音乐':'';ctx.emit('busy',!!result);ctx.emit('resolved',result);ctx.emit('checked',true)}catch{message.value='进度暂时无法读取';ctx.emit('checked',false)}});return()=>h('section',{class:'quick-progress'},message.value) }})}
 })
 vi.mock('../src/modules/works/components/SongResult.vue',()=>({default:{
- props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','canReplacePublication','finalizeReady','hasContinuation'],
+ props:['title','asset','cover','publicationLabel','publicationAction','publicationBusy','canReplacePublication','finalizeReady','hasContinuation','canRename'],
  emits:['publish','regenerate','replacePublication','finalize','unsaved'],
  template:`<section id="song-result">
   <img v-if="cover" :src="cover" alt="歌曲封面"><h2>{{title}}</h2><button>试听歌曲</button>
@@ -34,6 +34,7 @@ vi.mock('../src/modules/works/components/SongResult.vue',()=>({default:{
   <button v-if="canReplacePublication" class="replace-publication" @click="$emit('replacePublication')">发布当前版本</button>
   <button v-if="asset.finalizationRequired && !asset.finalizedTitle" class="finalize-result" :disabled="!finalizeReady" @click="$emit('finalize')">确认定稿</button>
   <button class="regenerate-result" @click="$emit('regenerate')">调整音乐</button>
+  <button v-if="canRename" class="rename-result">修改歌名</button>
  </section>`,
 }}))
 vi.mock('../src/modules/works/components/LyricsPanel.vue',async()=>{
@@ -376,4 +377,14 @@ it.each(['title','cover','withdrawn'])('still confirms intentional publication c
  mount();await flush()
  expect(document.querySelector<HTMLDialogElement>('.song-publication-dialog')?.open).toBe(true)
  expect(api.publish).not.toHaveBeenCalled()
+})
+
+it.each([false,true])('only locks the currently published recording title: onDiscover=%s',async published=>{
+ api.authenticated=true
+ const finalized={...audio,finalizationRequired:true,finalizedTitle:'定稿后的名字'}
+ api.audio.mockResolvedValue([finalized]);api.selection.mockResolvedValue({asset:finalized,version:1})
+ api.publication.mockResolvedValue(published?{...privateState,published:true,song:{assetId:audio.id,onDiscover:true}}:privateState)
+ mount();await flush()
+ expect(visible('.rename-result')).toBe(!published)
+ expect(document.querySelector('#song-result h2')?.textContent).toBe('定稿后的名字')
 })

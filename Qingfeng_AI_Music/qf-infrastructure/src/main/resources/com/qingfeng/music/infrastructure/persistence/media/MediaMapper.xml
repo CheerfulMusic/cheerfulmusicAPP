@@ -18,7 +18,7 @@
     LEFT JOIN media_asset_annotation v ON v.asset_id=m.id
   </sql>
 
-  <select id="find" resultType="com.qingfeng.music.infrastructure.persistence.media.MediaRow">
+  <select id="find" resultType="com.qingfeng.music.infrastructure.persistence.media.MediaRow" flushCache="true">
     <include refid="audioVersionProjection"/>
     WHERE m.work_id=#{work} AND m.id=#{id}
   </select>

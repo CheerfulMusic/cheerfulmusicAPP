@@ -13,7 +13,7 @@ import type { EditHint } from '../model/section-edit'
 import { songVersionTitle } from '../model/song-title'
 import { awaitingFinalization } from '../model/song-finalization'
 import { distributionFormal, distributionPublicEntry, distributionServerPreview } from '../../distribution/api'
-const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
+const props=defineProps<{work:Work;asset:AudioAsset;title:string;version?:number;renameSong:(title:string)=>Promise<void>;canRename?:boolean;lyrics?:string;language?:string|null;cover?:string;pending?:boolean;checking?:boolean;busy?:boolean;sectionOpen?:boolean;publicationLabel?:string;publicationAction:string;publicationBusy?:boolean;canReplacePublication?:boolean;finalizeReady?:boolean;hasContinuation?:boolean}>()
 const emit=defineEmits<{gift:[];premium:[];publish:[];replacePublication:[];regenerate:[];cover:[];edit:[hint?:EditHint];finalize:[];unsaved:[dirty:boolean]}>()
 const player=usePlayer()
 const downloadPath=computed(()=>`app/works/${encodeURIComponent(props.work.id)}/audio/${encodeURIComponent(props.asset.id)}/download`)
@@ -54,6 +54,7 @@ async function download() {
   await downloadSong(downloadPath.value, audioUrl(props.work.id, props.asset.id, true, title), title + extension)
 }
 const track=computed(()=>({id:props.asset.id,title:versionTitle.value,cover:props.cover||defaultCover(),audio:audioUrl(props.work.id,props.asset.id),provenance:props.asset.origin}))
+watch(versionTitle, title => player.updateTitles(new Map([[props.asset.id,title]])))
 function play(){player.setQueue([track.value],false);void player.toggle(track.value)}
 async function playFrom(time:number){if(player.current?.id!==props.asset.id||!player.playing)await player.toggle(track.value);if(player.current?.id===props.asset.id)player.seek(time)}
 
@@ -116,7 +117,7 @@ async function saveTitle() {
       <span class="completion-label">{{ t(draft ? '待定稿 · 仅自己可见' : asset.finalizedTitle ? '已定稿' : asset.origin==='GENERATED' ? '你的专属歌曲，完成了。' : '你的音乐礼物，准备好了。') }}</span>
       <div v-if="!editingTitle" class="song-title-row">
         <h2>{{ versionTitle }}</h2>
-        <button v-if="asset.origin === 'GENERATED' && !asset.finalizedTitle" ref="renameButton" type="button" class="song-rename-button"
+        <button v-if="asset.origin === 'GENERATED' && canRename" ref="renameButton" type="button" class="song-rename-button"
           :aria-label="t('修改歌名')" :title="t('修改歌名')" @click="withMusicAccess(beginRename)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l4 4M5 15l10-10a2.83 2.83 0 0 1 4 4L9 19l-5 1z"/></svg>
         </button>

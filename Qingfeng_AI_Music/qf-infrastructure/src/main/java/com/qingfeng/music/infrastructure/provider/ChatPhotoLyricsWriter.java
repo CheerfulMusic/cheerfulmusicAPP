@@ -121,7 +121,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             content.add(Map.of("type", "image_url", "image_url",
                 Map.of("url", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(photo))));
         }
-        String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + structure.instruction()
+        String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + PhotoLyricsWriter.TITLE_INSTRUCTION + structure.instruction()
             + (cantonese ? CANTONESE_BRIEF : "");
         try {
             var response = LyricsHttpTransport.post(client, endpoint, key, requestBody(prompt, content, 3800, true),

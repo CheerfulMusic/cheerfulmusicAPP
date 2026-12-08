@@ -39,6 +39,8 @@ public class FinalizedSongPublication {
     private final ArtistProfileService artists;
     private final ObjectMapper json;
     private final boolean moderationEnabled;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.qingfeng.music.work.api.WorkApi works;
 
     public FinalizedSongPublication(JdbcTemplate db, TransactionTemplate tx, MediaApi media, CoverApi covers,
             ArtistProfileService artists, ObjectMapper json, Environment env) {
@@ -54,6 +56,33 @@ public class FinalizedSongPublication {
     public record Confirmation(String requestId, String previousAssetId, Long previousReleaseVersion, String stageName) {}
     public record Status(String requestId, String assetId, String state) {}
     public record Result(MediaApi.Asset asset, ReleaseSelection publication, Status intent) {}
+    public record Renamed(MediaApi.Asset asset, com.qingfeng.music.work.api.WorkApi.Work work) {}
+
+    public Renamed renameTitle(String owner, String work, String asset, long workVersion, String previousTitle, String title) {
+        if (title == null || title.isBlank() || title.length() > 100 || title.codePoints().anyMatch(Character::isISOControl))
+            throw new DomainException("INVALID_ARTIST_SONG_TITLE", "请填写 100 字以内的歌名。");
+        return tx.execute(status -> {
+            // Publication and privacy changes take this same lock, so a concurrent publish cannot bypass the guard.
+            lock(owner);
+            var recording = media.get(owner, work, asset);
+            db.queryForList("SELECT id FROM media_asset WHERE id=? AND work_id=? FOR UPDATE", asset, work);
+            recording = media.get(owner, work, asset);
+            if (!"GENERATED".equals(recording.origin()))
+                throw new DomainException("INVALID_ARTIST_AUDIO", "此音频不支持修改歌名。");
+            if (db.queryForObject("SELECT COUNT(*) FROM artist_song_release WHERE work_id=? AND asset_id=? AND show_on_profile=TRUE AND discover_published_at IS NOT NULL", Long.class, work, asset) > 0)
+                throw new DomainException("AUDIO_VERSION_PUBLISHED", "此版本已发布到广场，请先设为私密再修改歌名。");
+            var current = works.get(owner, work);
+            if (current.version() != workVersion || !Objects.equals(recording.finalizedTitle(), previousTitle))
+                throw new DomainException("WORK_VERSION_CONFLICT", "歌曲名称已变化，请刷新后重新修改。");
+            if (recording.finalizedTitle() != null) {
+                db.update("UPDATE media_asset SET finalized_title=? WHERE id=? AND work_id=?", title.strip(), asset, work);
+            } else {
+                works.update(owner, work, workVersion, new com.qingfeng.music.work.api.WorkApi.Draft(
+                    current.recipient(), current.occasion(), current.story(), current.message(), current.style(), title.strip(), current.vocalGender()));
+            }
+            return new Renamed(media.get(owner, work, asset), works.get(owner, work));
+        });
+    }
     private record Intent(String asset, Confirmation confirmation, String review, long coverVersion, String cover) {}
     private record Entry(String id, String state, Intent intent) {}
     private record Review(String id, String state) {}

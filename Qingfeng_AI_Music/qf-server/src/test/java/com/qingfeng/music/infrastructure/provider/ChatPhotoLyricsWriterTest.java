@@ -45,6 +45,7 @@ class ChatPhotoLyricsWriterTest {
 
             var initial = model.calls.get(0);
             String prompt = initial.at("/messages/0/content").asText();
+            assertTrue(prompt.contains(PhotoLyricsWriter.TITLE_INSTRUCTION));
             assertTrue(prompt.contains(PhotoLyricsWriter.DEFAULT_STRUCTURE.instruction()));
             assertTrue(prompt.contains("[Verse] → [Pre-Chorus] → [Chorus] → [Interlude] → [Pre-Chorus] → [Chorus] → [Bridge] → [Chorus]"));
             assertEquals("image_url", initial.at("/messages/1/content/1/type").asText());

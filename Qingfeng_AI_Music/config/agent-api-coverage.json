@@ -750,6 +750,7 @@
         "@GetMapping",
         "@PutMapping(\"/{asset}/note\")",
         "@PostMapping(\"/{asset}/finalize\")",
+        "@PutMapping(\"/{asset}/title\")",
         "@DeleteMapping(\"/{asset}\")",
         "@GetMapping(\"/selection\")",
         "@PutMapping(\"/selection\")",
