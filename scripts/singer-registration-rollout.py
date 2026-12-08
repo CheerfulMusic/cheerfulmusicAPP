@@ -126,7 +126,11 @@ def command_reply(sock, wire, *command):
 def redis_call(options, *command, payload=None):
     password = None
     if options.password_file:
-        password = private_text(options.password_file, 4096).removesuffix("\n").removesuffix("\r")
+        password = private_text(options.password_file, 4096)
+        if password.endswith("\r\n"):
+            password = password[:-2]
+        elif password.endswith("\n"):
+            password = password[:-1]
         if not password or any(c in password for c in ("\r", "\n", "\0")):
             raise ValueError("Invalid Redis password file.")
     try:
@@ -138,7 +142,7 @@ def redis_call(options, *command, payload=None):
             else:
                 context = ssl.create_default_context(cafile=str(options.ca_certificate))
                 if options.client_certificate:
-                    context.load_cert_chain(options.client_certificate, options.client_key)
+                    context.load_cert_chain(str(options.client_certificate), str(options.client_key))
                 tcp = stack.enter_context(socket.create_connection((options.host, options.port), timeout=3))
                 sock = stack.enter_context(context.wrap_socket(tcp, server_hostname=options.server_name or options.host))
             sock.settimeout(3)
@@ -168,7 +172,8 @@ def main():
     parser.add_argument("--database", type=int, default=0)
     parser.add_argument("--user")
     parser.add_argument("--password-file", type=Path)
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")
+    commands.required = True
     commands.add_parser("status")
     commands.add_parser("pause", help="Immediately close all new registration and invalidate stale updates")
     update = commands.add_parser("set")
