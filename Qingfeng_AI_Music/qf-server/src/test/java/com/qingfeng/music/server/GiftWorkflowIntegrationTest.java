@@ -123,6 +123,9 @@ class GiftWorkflowIntegrationTest {
   assertNotEquals(302,call(null,"GET",publicPath+"/audio",null).statusCode(),"CDN 默认关闭时不得签发 302");
   assertEquals(404,call(b,"DELETE","/api/app/works/"+w+"/shares",null).statusCode());
   assertEquals(200,call(a,"DELETE","/api/app/works/"+w+"/shares",null).statusCode());
+  var revokedPage = call(null, "GET", "/song/" + songId, null);
+  assertEquals(404, revokedPage.statusCode());
+  assertTrue(text(revokedPage).contains("这首歌的分享已被撤销，暂时无法试听"));
   assertEquals(404,call(null,"GET",publicPath,null).statusCode());assertEquals(404,call(null,"GET",publicPath+"/audio",null).statusCode());assertNotEquals(302,call(null,"GET",publicPath+"/audio",null).statusCode(),"撤销后不得签发 302");
   assertEquals(404,call(null,"GET",songApi+"/audio",null).statusCode());
   assertEquals(404,call(null,"GET",songApi+"/thumbnail.png",null).statusCode());
@@ -492,6 +495,9 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   var unknown = call(null, "GET", "/s/" + "A".repeat(22), null);
   assertEquals(404, unknown.statusCode());
   assertFalse(text(unknown).contains("歌曲分享链接已过期"));
+  var unknownFullUrl = call(null, "GET", "/song/" + "A".repeat(43), null);
+  assertEquals(404, unknownFullUrl.statusCode());
+  assertFalse(text(unknownFullUrl).contains("歌曲分享已撤销"));
 
   jdbc.update("UPDATE share_link SET expires_at=? WHERE public_song_id=?",
     java.sql.Timestamp.from(Instant.now().minusSeconds(5)), id);
@@ -499,6 +505,7 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertEquals(404, expired.statusCode());
   assertEquals("no-store", expired.headers().firstValue("Cache-Control").orElseThrow());
   assertTrue(text(expired).contains("歌曲分享链接已过期"));
+  assertFalse(text(expired).contains("歌曲分享已撤销"));
   assertTrue(text(expired).contains("请联系这首歌的发布者，请对方重新启用公开试听"));
   assertTrue(text(expired).contains("如果链接是朋友转发的，可以请朋友代为转告"));
   assertTrue(text(expired).contains(">刷新页面</a>"));
@@ -519,7 +526,20 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   assertEquals(200, call(owner, "DELETE", status, null).statusCode());
   var revoked = call(null, "GET", path, null);
   assertEquals(404, revoked.statusCode());
+  assertEquals("no-store", revoked.headers().firstValue("Cache-Control").orElseThrow());
+  assertTrue(text(revoked).contains("这首歌的分享已被撤销，暂时无法试听"));
   assertFalse(text(revoked).contains("歌曲分享链接已过期"));
+  assertFalse(text(revoked).contains("property=\"og:"));
+  assertFalse(text(revoked).contains("/api/songs/"));
+
+  jdbc.update("UPDATE share_link SET expires_at=? WHERE public_song_id=?",
+    java.sql.Timestamp.from(Instant.now().minusSeconds(5)), id);
+  var revokedWechatLink = call(null, "GET", path + "?wechatShare=1", null);
+  assertEquals(404, revokedWechatLink.statusCode());
+  assertTrue(text(revokedWechatLink).contains("这首歌的分享已被撤销，暂时无法试听"));
+  var revokedEnglish = call(null, "GET", "/song/" + id + "?lang=en", null);
+  assertEquals(404, revokedEnglish.statusCode());
+  assertTrue(text(revokedEnglish).contains("Sharing for this song has been revoked."));
  }
 
  @Test void ambiguityAcrossHistoricSharesDisablesTheShortLink() throws Exception {

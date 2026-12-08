@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 class PublicSongAccess {
     record Grant(String id, String title, String creator, String work, String asset, String cover,
                  String owner, String artist) {}
+    enum UnavailableReason { REVOKED, EXPIRED, MISSING }
     private final JdbcTemplate db;
     private final PublicSongShortLinks shortLinks;
 
@@ -39,16 +40,17 @@ class PublicSongAccess {
                 .stream().findFirst().orElseThrow(PublicSongAccess::missing);
     }
 
-    boolean isExpired(String publicId) {
-        if (!publicId.matches("[A-Za-z0-9_-]{43}")) return false;
+    UnavailableReason unavailableReason(String publicId) {
+        if (!publicId.matches("[A-Za-z0-9_-]{43}")) return UnavailableReason.MISSING;
         return db.query("""
-                SELECT s.public_song_id, CASE WHEN s.active=TRUE AND s.expires_at<=CURRENT_TIMESTAMP
-                    THEN TRUE ELSE FALSE END
+                SELECT s.public_song_id, CASE WHEN s.active=FALSE THEN 'REVOKED'
+                    WHEN s.expires_at<=CURRENT_TIMESTAMP THEN 'EXPIRED' ELSE 'MISSING' END
                 FROM share_link s JOIN music_work w ON w.id=s.work_id
                 LEFT JOIN media_asset_annotation v ON v.asset_id=s.asset_id
                 WHERE s.public_song_id=? AND w.deleted_at IS NULL AND v.deleted_at IS NULL
                 ORDER BY s.created_at DESC,s.id DESC LIMIT 1
-                """, rows -> rows.next() && publicId.equals(rows.getString(1)) && rows.getBoolean(2), publicId);
+                """, rows -> rows.next() && publicId.equals(rows.getString(1))
+                        ? UnavailableReason.valueOf(rows.getString(2)) : UnavailableReason.MISSING, publicId);
     }
 
     static ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND); }
