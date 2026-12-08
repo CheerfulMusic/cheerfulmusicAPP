@@ -23,7 +23,7 @@ const dialog = ref<HTMLDialogElement>()
 const fallbackOpen = ref(false)
 let fallbackOpener: HTMLElement | undefined
 const english = computed(() => locale.value === 'en')
-const brandMenu = ref<HTMLDetailsElement>(), manage = ref<HTMLDetailsElement>()
+const manage = ref<HTMLDetailsElement>()
 const posterSection = ref<HTMLElement>()
 const shareCardSection = ref<HTMLElement>(), shareCardHeading = ref<HTMLElement>(), cardCopyInput = ref<HTMLInputElement>()
 const summary = ref<SongShareStatus>()
@@ -37,13 +37,6 @@ const shareOrigin = platform.kind === 'web' && dailyShareOrigin === 'https://che
 const link = computed(() => song.value ? songShareUrl(song.value.songId, shareOrigin, song.value.shortCode) : '')
 const sharePath = computed(() => link.value ? new URL(link.value).pathname : '')
 const shareLink = computed(() => localizedSongLink(link.value))
-const listeningLink = computed(() => song.value ? localizedSongLink(songShareUrl(song.value.songId, listeningOrigin, song.value.shortCode)) : '')
-const xPlayerLink = computed(() => {
-  if (!song.value) return ''
-  const address = new URL(songShareUrl(song.value.songId, listeningOrigin))
-  address.pathname += '/x-player'
-  return localizedSongLink(address.href)
-})
 function localizedSongLink(address: string) {
   return english.value && address ? address + '?lang=en' : address
 }
@@ -207,7 +200,6 @@ function reset() {
   videoMode.value = false
   videoTarget.value = undefined
   clearShareCard()
-  if (brandMenu.value) brandMenu.value.open = false
   if (manage.value) manage.value.open = false
   quote.value = ''; signature.value = ''; artworkFailed.value = false; clearPoster()
 }
@@ -452,14 +444,6 @@ async function copyForYoutube() {
     if (current()) { youtubeInput.value?.focus(); youtubeInput.value?.select() }
   }
 }
-function showManagement() {
-  if (brandMenu.value) brandMenu.value.open = false
-  if (!manage.value) return
-  manage.value.open = true
-  const heading = manage.value.querySelector('summary')
-  heading?.focus()
-  heading?.scrollIntoView?.({ block: 'nearest' })
-}
 function openVideoMode() {
   clearDestination()
   posterOpen.value = false
@@ -519,10 +503,6 @@ function chooseShareChannel(event: MouseEvent, channel: (typeof channelRoutes.va
   }
 }
 function openCardOptions() {
-  if (brandMenu.value?.open) {
-    brandMenu.value.open = false
-    brandMenu.value.querySelector('summary')?.focus({ preventScroll: true })
-  }
   if (sharing.value || !checkLink()) return
   changeCardMode('share')
   if (cardShareData.value) void sendShareCard()
@@ -691,19 +671,6 @@ onBeforeUnmount(() => { generation++; clearDestination(); clearPoster(); clearSh
         <img :src="brandLogo" alt="">
         <div><strong>{{ t('青风音乐') }}</strong><span>cheerfulmusic.com</span></div>
       </div>
-      <details ref="brandMenu" class="international-brand-menu">
-        <summary class="international-round-control" :aria-label="t('分享菜单')">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="20" cy="12" r="1.9"/></svg>
-        </summary>
-        <div class="international-brand-menu-items">
-          <template v-if="song && link && !busy">
-            <button type="button" :disabled="sharing" @click="openCardOptions">{{ t('更多选项') }}</button>
-            <a :href="listeningLink" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('打开收听页') }}</a>
-            <a :href="xPlayerLink" target="_blank" rel="noopener noreferrer" @click="!checkLink() && $event.preventDefault()">{{ t('预览 X 播放器') }}</a>
-          </template>
-          <button type="button" @click="showManagement">{{ t('管理分享') }}</button>
-        </div>
-      </details>
     </header>
     <section class="song-share-content" :aria-busy="busy">
       <h2 id="song-share-title" tabindex="-1">{{ t('分享歌曲') }}</h2>

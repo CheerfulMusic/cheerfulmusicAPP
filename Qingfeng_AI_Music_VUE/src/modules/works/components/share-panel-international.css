@@ -19,7 +19,6 @@
 }
 
 .international-share-header {
-  position: relative;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) 44px;
   align-items: center;
@@ -55,40 +54,6 @@
 }
 
 .international-round-control svg { width: 24px; height: 24px; }
-.international-brand-menu > summary { list-style: none; }
-.international-brand-menu > summary::-webkit-details-marker { display: none; }
-.international-brand-menu > summary::marker { content: ""; }
-
-.international-brand-menu-items {
-  position: absolute;
-  z-index: 2;
-  top: 55px;
-  right: 0;
-  display: grid;
-  min-width: 170px;
-  padding: 6px;
-  border: 1px solid #ebdcd0;
-  border-radius: 14px;
-  background: #fffaf4;
-  box-shadow: 0 6px 20px #3b211718;
-}
-
-.international-brand-menu-items > button,
-.international-brand-menu-items > a {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--share-ink);
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-  text-decoration: none;
-  cursor: pointer;
-}
 
 .international-share-dialog .song-share-content {
   padding: 23px 24px 18px;
@@ -509,7 +474,6 @@
 
 @media (hover: hover) {
   .international-share-dialog .international-round-control:hover,
-  .international-brand-menu-items > :is(a, button):hover,
   .international-share-channels > :is(a, button):hover,
   .international-share-link button:hover { background-color: #f1e7de; }
   .international-preview:hover { background: #d6ebda; }
@@ -544,7 +508,6 @@
   }
   .international-share-header { min-height: 52px; gap: 5px; }
   .international-brand img { width: 29px; }
-  .international-brand-menu-items { top: 48px; }
   .international-share-dialog .song-share-content { padding: 16px 17px 10px; border-radius: 19px; }
   .international-share-link input { font-size: 16px; }
 }

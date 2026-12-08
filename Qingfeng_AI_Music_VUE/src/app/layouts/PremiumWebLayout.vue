@@ -184,7 +184,7 @@ onBeforeUnmount(() => {
         </nav>
         <div class="consumer-header-actions">
           <RouterLink v-if="route.name === 'artist-home'" class="consumer-discover-link" :to="discoverHref">{{ t('广场') }}</RouterLink>
-          <LanguageSwitcher v-if="isHome || !hasFullNavigation || !compactHeader"/>
+          <LanguageSwitcher/>
           <RouterLink v-if="hasFullNavigation" class="consumer-my-music" :class="{'is-active':route.path.startsWith('/works')}" to="/works" :aria-current="route.path.startsWith('/works') ? 'page' : undefined"><NavIcon name="music"/><span class="navigation-label" data-zh="我的音乐" :data-en="english['我的音乐']"><span>{{ t('我的音乐') }}</span></span></RouterLink>
           <RouterLink v-if="hasFullNavigation" class="consumer-recharge" :class="{'is-active':isActive('/recharge')}" :aria-current="isActive('/recharge') ? 'page' : undefined" to="/recharge"><span class="navigation-label" data-zh="充值" data-en="Credits"><span>{{ locale === 'en' ? 'Credits' : '充值' }}</span></span></RouterLink>
           <RewardsMenu v-if="hasFullNavigation && !compactHeader"/>
@@ -223,7 +223,6 @@ onBeforeUnmount(() => {
           <button v-else type="button" class="mobile-login-link" @click="menuOpen=false; menuButton?.focus(); showLoginDialog()"><NavIcon name="account"/>{{ t('登录/注册') }}</button>
         </nav>
         <div v-if="compactHeader" class="consumer-mobile-menu-actions">
-          <div v-if="!isHome" class="consumer-menu-language"><span>{{ t('界面语言') }}</span><LanguageSwitcher/></div>
           <RewardsMenu inline/>
         </div>
         <RouterLink class="consumer-menu-create" to="/create">{{ t('去制作一首歌') }} <NavIcon name="arrow"/></RouterLink>
@@ -382,7 +381,6 @@ onBeforeUnmount(() => {
   .discover-mobile-navigation a { height: 59px; display: flex; align-items: center; white-space: nowrap; font-size: 14px; }
   .discover-mobile-navigation a[aria-current='page'] { color: #c63b2a; border-bottom: 2px solid #c63b2a; font-weight: 700; }
   .discover-shell:not(:has(#discover-playlists)) .discover-mobile-playlists { display: none; }
-  .discover-mobile-header .consumer-header-actions > :not(.mobile-menu-toggle):not(.mobile-credit-entry):not(.user-account) { display: none; }
   .discover-mobile-header .consumer-header-actions .mobile-menu-toggle {
     width: 34px;
     min-height: 42px;
@@ -409,7 +407,6 @@ onBeforeUnmount(() => {
 .consumer-menu-wallet small { color:#7d6669; font-size:12px; overflow-wrap:anywhere; }
 .consumer-menu-wallet > span:last-child { flex:none; font-size:14px; font-weight:700; }
 .consumer-mobile-menu-actions { display:grid; gap:12px; margin:16px 0; padding:14px; border-block:1px solid var(--line); }
-.consumer-menu-language { display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--ink); font-size:14px; }
 @media(max-width:760px) {
   .site-navigation-header { --site-header-height:64px; }
   .site-navigation-header .consumer-header-inner { width:calc(100% - 32px); gap:4px; }
@@ -424,22 +421,20 @@ onBeforeUnmount(() => {
   .site-navigation-header .consumer-header-actions :deep(.account-trigger-name),.site-navigation-header .consumer-header-actions :deep(.account-chevron),.site-navigation-header .consumer-header-actions :deep(.account-login-label) { display:none; }
   .site-navigation-header .consumer-header-actions :deep(.account-trigger-avatar) { width:32px; height:32px; }
   .site-navigation-header .consumer-header-actions :deep(.account-login-icon) { display:block; width:22px; height:22px; color:var(--accent-text); }
-  .home-light-shell .consumer-header-actions :deep(.language-switch button) { min-inline-size:44px; min-block-size:44px; }
+  .site-navigation-header .consumer-header-actions :deep(.language-switch > span),
+  .site-navigation-header .consumer-header-actions :deep(.language-switch button.selected) { display:none; }
+  .site-navigation-header .consumer-header-actions :deep(.language-switch button) { min-inline-size:44px; min-block-size:44px; border:1px solid var(--line); }
   .discover-mobile-header .discover-mobile-navigation { width:calc(100% - 32px); height:40px; margin:0 auto; gap:24px; justify-content:flex-start; }
   .discover-mobile-header .discover-mobile-navigation a { height:39px; }
   .discover-mobile-header + .navigation-backdrop + .consumer-mobile-menu { top:112px; }
 }
 @media(max-width:480px) {
-  .home-light-shell .consumer-header-actions :deep(.language-switch > span),
-  .home-light-shell .consumer-header-actions :deep(.language-switch button.selected) { display:none; }
-  .home-light-shell .consumer-header-actions :deep(.language-switch button) { border:1px solid var(--line); }
   .home-light-shell .consumer-header-actions :deep(.mobile-credit-entry) { min-width:44px; }
 }
 @media(max-width:360px) {
   .site-navigation-header .consumer-header-inner { width:calc(100% - 24px); }
-  .site-navigation-header .consumer-brand :deep(.brand-logo) { max-width:84px; }
-  .home-light-shell .consumer-brand :deep(.brand-logo) { width:min(100%, var(--brand-icon-size)); }
-  .home-light-shell .consumer-brand :deep(.brand-logo > img) { width:var(--brand-icon-only-width); }
+  .site-navigation-header .consumer-brand :deep(.brand-logo) { width:min(100%, var(--brand-icon-size)); }
+  .site-navigation-header .consumer-brand :deep(.brand-logo > img) { width:var(--brand-icon-only-width); }
   .home-light-shell .consumer-header-actions :deep(.mobile-credit-entry) { gap:4px; padding-inline:4px; }
 }
 </style>
