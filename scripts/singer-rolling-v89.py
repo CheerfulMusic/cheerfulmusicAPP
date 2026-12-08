@@ -1,7 +1,6 @@
 """Digest-bound, locked US API and frontend rolling release on unchanged V89."""
 import argparse,ast,base64,hashlib,ipaddress,json,os,re,subprocess,sys,tarfile,time,zipfile,zlib
 from threading import Lock
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timezone
 
 import release_mutex as mutex
@@ -51,6 +50,8 @@ class Release:
         p=self.plan;self.commit=p['commit'];self.repo=Path(p['repo']).resolve(strict=True);self.owner=None
         self.base=p['productionCommit'];self.operator=p['operatorCommit'];self.nodes=p['nodes']
         self.started=time.monotonic()
+        self.transfer_owner=p.get('reuseVerifiedTransferOwner')
+        need(self.transfer_owner is None or re.fullmatch(ID,self.transfer_owner),'Invalid prior transfer owner')
         self.refs_lock=Lock()
         need(set(self.nodes)=={'A','B'} and list(self.nodes)==['A','B']
              and len({row['instance'] for row in self.nodes.values()})==2
@@ -227,10 +228,57 @@ class Release:
         need(all(policy[k]==expected[k] for k in ('percent','state','revision','allowlistCount'))
              and row['approvedGmailInEffectiveRolloutAllowlist'] is True,'Approved registration policy changed')
 
+    def transfer_ready(self,node,stage,name,wanted,prior=None):
+        params=dict(STAGE=stage,NAME=name,DIGEST=wanted,PRIOR=prior)
+        script="""import hashlib,json,os,stat
+from pathlib import Path
+
+def exact(path):
+    info=path.lstat()
+    assert info.st_uid==0 and stat.S_ISREG(info.st_mode) and path.resolve()==path
+    value=hashlib.sha256()
+    with path.open('rb') as body:
+        for block in iter(lambda:body.read(1024*1024),b''):
+            value.update(block)
+    return value.hexdigest()==DIGEST
+
+stage=Path(STAGE)
+assert stage.is_dir() and stage.resolve()==stage and not (stage.stat().st_mode & 0o077)
+target=stage/NAME
+if not target.exists() and PRIOR:
+    before=stage.parent/('google-link-'+PRIOR)/NAME
+    if before.exists() and exact(before):
+        os.link(str(before),str(target))
+if target.exists():
+    assert exact(target)
+print(json.dumps({'verified':target.exists()}))
+"""
+        return self.run_node(node,'\n'.join(k+'='+repr(v) for k,v in params.items())+'\n'+script,30)['verified']
+
     def upload(self,node,stage):
         self.safe()
         for plan_key,name in (('jar','app.jar'),('web','site.tar.gz')):
-            self.wb(node,'upload',str(checked(self.plan[plan_key])),stage+'/'+name,seconds=360)
+            pin=self.plan[plan_key]
+            path=checked(pin)
+            if self.transfer_ready(node,stage,name,pin['sha256'],self.transfer_owner):
+                self.note('retained artifact '+node,dict(name=name,sha256=pin['sha256']))
+                continue
+            self.safe()
+            tool=checked(self.plan['workbench'])
+            args=[str(tool),'upload','-r','us-east-1','-i',self.nodes[node]['instance'],'-o','json',
+                  '--profile',self.plan['profile'],str(path),stage+'/'+name]
+            transfer_error=None
+            try:
+                command(args,seconds=370)
+            except (RuntimeError,subprocess.TimeoutExpired) as problem:
+                transfer_error=problem
+            try:
+                confirmed=self.transfer_ready(node,stage,name,pin['sha256'])
+            except (RuntimeError,subprocess.TimeoutExpired) as problem:
+                raise UncertainOperation(node+' '+name+' could not be reconciled; preserve the lock') from problem
+            if not confirmed:
+                raise UncertainOperation(node+' '+name+' has no verified remote digest; preserve the lock') from transfer_error
+            self.note('verified artifact '+node,dict(name=name,sha256=pin['sha256']))
 
     def public(self):
         self.safe()
@@ -302,14 +350,10 @@ class Release:
                 self.safe()
                 need(self.position()==(100,100),'ALB changed while acquiring lock')
                 self.note('verified isolated V89 backup reused',self.backup())
-                def prepare(node):
+                for node in self.nodes:
                     initialized=self.node(node,'init')
                     self.upload(node,initialized['stage'])
-                    return self.node(node,'prepare')
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    jobs={node:pool.submit(prepare,node) for node in self.nodes}
-                    for node,job in jobs.items():
-                        self.note('runtime snapshot '+node,job.result())
+                    self.note('runtime snapshot '+node,self.node(node,'prepare'))
                 self.policy()
                 self.route('drain','A',(0,100))
                 attempted.append('A')
