@@ -45,14 +45,19 @@ public final class JdbcCreditsLedger implements CreditsLedger {
         if(amount<=0)throw new IllegalArgumentException("amount must be positive");
         return tracked("CREDIT",owner,amount,reference);
     }
-    Mutation debitTracked(String owner,long amount,String reference) {
+    /** The fenced writer already holds the creator and account locks in this transaction. */
+    boolean debitWithLockedBalance(String owner,long amount,String reference,long available) {
         if(amount<=0)throw new IllegalArgumentException("amount must be positive");
-        return tracked("DEBIT",owner,Math.negateExact(amount),reference);
+        validateTrackedEntry(owner,reference);
+        return insert("DEBIT",owner,Math.negateExact(amount),reference,false,available);
     }
     private Mutation tracked(String type,String owner,long signed,String reference) {
+        validateTrackedEntry(owner,reference);
+        return transactions.execute(status->{lockCreator(owner);return new Mutation(insert(type,owner,signed,reference,false),signed);});
+    }
+    private void validateTrackedEntry(String owner,String reference) {
         if(owner==null||owner.isBlank()||reference==null||reference.isBlank()||reference.length()>160)
             throw new IllegalArgumentException("invalid credit entry");
-        return transactions.execute(status->{lockCreator(owner);return new Mutation(insert(type,owner,signed,reference,false),signed);});
     }
     /** Internal financial adjustment: creates/refunds debt without disguising it as consumption. */
     Mutation appendFinancial(String owner,long signed,String reference,String type) {
@@ -61,13 +66,15 @@ public final class JdbcCreditsLedger implements CreditsLedger {
             throw new IllegalArgumentException("invalid financial adjustment");
         return transactions.execute(status->{lockCreator(owner);return new Mutation(insert(type,owner,signed,reference,false),signed);});
     }
-    long lockedBalance(String owner) {lockCreator(owner);return account(owner);}
+    long lockedBalance(String owner) {lockCreator(owner);return lockedAccountBalance(owner);}
     private void lockCreator(String owner){
         if(owner==null||owner.isBlank()||jdbc.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner).isEmpty())
             throw new DomainException("CREDIT_OWNER_MISSING","账号不存在。");
     }
     private boolean insert(String type,String owner,long signed,String reference,boolean legacyRiskHold) {
-        long available=account(owner);
+        return insert(type,owner,signed,reference,legacyRiskHold,lockedAccountBalance(owner));
+    }
+    private boolean insert(String type,String owner,long signed,String reference,boolean legacyRiskHold,long available) {
         // Insert first: the unique key is the replay guard. No empty-range FOR UPDATE across different accounts.
         try{jdbc.update("INSERT INTO credit_ledger(entry_type,reference_id,owner_id,amount,created_at) VALUES(?,?,?,?,?)",type,reference,owner,signed,Timestamp.from(Instant.now()));}
         catch(org.springframework.dao.DuplicateKeyException duplicate){
@@ -87,7 +94,8 @@ public final class JdbcCreditsLedger implements CreditsLedger {
             throw new IllegalStateException("Account balance changed outside its owner lock");
         return true;
     }
-    private long account(String owner){
+    // Callers must hold this creator's row lock in the current transaction.
+    long lockedAccountBalance(String owner){
         var present=jdbc.query("SELECT owner_id FROM credit_account WHERE owner_id=?",(rs,n)->rs.getString(1),owner);
         if(present.isEmpty()){
             // A plain consistent read avoids INSERT...SELECT source gap locks between unrelated owners.

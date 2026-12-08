@@ -95,6 +95,12 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     }
 
     void write(String owner,Runnable action){
+        writeWithCreatorLock(owner,()->{
+            delegate.lockedBalance(owner);
+            action.run();
+        });
+    }
+    private void writeWithCreatorLock(String owner,Runnable action){
         tx.executeWithoutResult(s->{
             if(mysql&&Integer.valueOf(1).equals(db.queryForObject("SELECT @qf_credit_nonfinancial_tx",Integer.class)))
                 throw new IllegalStateException("financial writes are forbidden in independent nonfinancial transactions");
@@ -108,7 +114,7 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
             Object previous=mysql?db.queryForObject("SELECT @qf_credit_writer_epoch",String.class):null;
             // Read the locked epoch in MySQL so the variable keeps the column's collation.
             if(mysql)db.execute("SET @qf_credit_writer_epoch=(SELECT epoch FROM p0_credit_writer_policy WHERE id=1 FOR SHARE)");
-            try{delegate.lockedBalance(owner);action.run();}finally{if(mysql)db.update("SET @qf_credit_writer_epoch=?",previous);}
+            try{action.run();}finally{if(mysql)db.update("SET @qf_credit_writer_epoch=?",previous);}
         });
     }
     public void credit(String owner,long amount,String reference){write(owner,()->{
@@ -124,10 +130,10 @@ public final class JdbcFencedCreditsLedger implements CreditsLedger {
     });}
     public void debit(String owner,long amount,String reference){ debit(owner,amount,reference,false); }
     @Override public void debitDownload(String owner,long amount,String reference){ debit(owner,amount,reference,true); }
-    private void debit(String owner,long amount,String reference,boolean download){write(owner,()->{
-        long book=delegate.lockedBalance(owner);
+    private void debit(String owner,long amount,String reference,boolean download){writeWithCreatorLock(owner,()->{
+        long book=delegate.lockedAccountBalance(owner);
         // Insert-first is the replay guard; a rejected allocation rolls this and the cache back.
-        if(!delegate.debitTracked(owner,amount,reference).inserted())return;
+        if(!delegate.debitWithLockedBalance(owner,amount,reference,book))return;
         // The owner lock serializes membership changes. Keep a current, shared read
         // of period boundaries without requiring UPDATE on the read-only period table.
         var batches = periods == null
