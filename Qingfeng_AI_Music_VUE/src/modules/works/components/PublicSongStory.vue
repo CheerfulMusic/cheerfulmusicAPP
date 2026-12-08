@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { t } from '../../../shared/i18n'
 import { getPublicStory, savePublicStory } from '../api/detail'
 import TextReviewNotice from '../../../shared/media/TextReviewNotice.vue'
@@ -8,6 +8,8 @@ const props = defineProps<{songId: string}>()
 const text = ref(''), saved = ref(''), notice = ref(''), busy = ref(false), loaded = ref(false)
 const reviewTarget = ref<string>(), reviewRefresh = ref(0)
 const initialReview = ref<TextReview | null>()
+let active = true, turn = 0
+onBeforeUnmount(() => { active = false; turn++ })
 async function load() {
   if (loaded.value || busy.value) return
   busy.value = true
@@ -28,9 +30,13 @@ async function publish() {
 }
 async function reviewChanged(review: TextReview) {
   if (review.status !== 'APPROVED' || busy.value) return
-  const dirty = text.value !== saved.value
-  try { const result = await getPublicStory(props.songId); saved.value = result.text; if (!dirty) text.value = result.text }
-  catch { notice.value = '审核结果已更新，简介暂时读取失败，请刷新核对。' }
+  const before = text.value, original = saved.value, current = ++turn, song = props.songId
+  try {
+    const result = await getPublicStory(song)
+    if (!active || song !== props.songId || current !== turn || busy.value) return
+    saved.value = result.text
+    if (before === original && text.value === before) text.value = result.text
+  } catch { if (active && song === props.songId && current === turn) notice.value = '审核结果已更新，简介暂时读取失败，请刷新核对。' }
 }
 </script>
 <template>
