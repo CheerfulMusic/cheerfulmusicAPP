@@ -9,6 +9,8 @@ import { coverUrl, editCover, loadCovers, selectCover, uploadCover, type CoverSt
 
 const props = defineProps<{ workId: string; state?: CoverState; published?: boolean }>()
 const emit = defineEmits<{ updated: [state: CoverState]; saved: []; close: [] }>()
+// 暂时隐藏 AI 加工，保留普通封面上传和选择，后续恢复时统一开启。
+const aiEditingVisible = false
 const titleId = useId()
 const dialog = ref<HTMLDialogElement>()
 const fileInput = ref<HTMLInputElement>()
@@ -185,6 +187,7 @@ async function upload() {
 }
 
 async function refreshUsage() {
+  if (!aiEditingVisible) return
   try {
     const value = await getUsage()
     remaining.value = value.cover?.dailyRemaining
@@ -192,6 +195,7 @@ async function refreshUsage() {
 }
 
 async function process() {
+  if (!aiEditingVisible) return
   const id = props.state?.currentCoverId
   const text = prompt.value.trim()
   if (!id || !text || busy.value || active.value || !props.state?.aiAvailable) return
@@ -272,7 +276,7 @@ onBeforeUnmount(() => {
       <ImageReviewNotice v-if="reviewVisible" :target="workId" kind="SONG_COVER" :cover-id="reviewCover" :refresh-key="reviewRefresh" :fallback-status="review" @changed="refreshCovers().catch(() => undefined)"/>
       <button v-if="!state && !loading" type="button" class="button secondary" @click="load">{{ t('重试') }}</button>
 
-      <details v-if="state" class="cover-ai">
+      <details v-if="aiEditingVisible && state" class="cover-ai">
         <summary>{{ t('AI加工封面') }}</summary>
         <div v-if="aiCovers.length" class="cover-choices">
           <button v-for="item in aiCovers" :key="item.id" type="button" class="cover-choice"
