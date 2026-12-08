@@ -26,7 +26,7 @@ local old = redis.call('GET', KEYS[1])
 if ARGV[1] == 'missing' then
     if old then return 0 end
 else
-    if not old or string.match(old, '^v1|[^|]+|[^|]+|([0-9a-f]+)|') ~= ARGV[1] then
+    if not old or string.match(old, '^v[12]|[^|]+|[^|]+|([0-9a-f]+)|') ~= ARGV[1] then
         return 0
     end
 end
@@ -56,17 +56,29 @@ def validate_allowlist(entries):
 def status(value):
     if value is None:
         return {"state": "missing", "percent": 0, "revision": "missing", "allowlistCount": 0}
-    if not isinstance(value, str) or len(value) > 48 + 65 * MAX_ALLOWLIST:
+    if not isinstance(value, str) or len(value) > 52 + 65 * MAX_ALLOWLIST:
         raise ValueError("Invalid shared registration policy. Pause safely before replacing it.")
     fields = value.split("|")
-    if len(fields) != 5:
+    split_policy = len(fields) == 6 and fields[0] == "v2"
+    if not split_policy and (len(fields) != 5 or fields[0] != "v1"):
         raise ValueError("Invalid shared registration policy. Pause safely before replacing it.")
-    version, state, percent, revision, whitelist = fields
-    if (version != "v1" or state not in {"open", "paused"} or not REVISION.fullmatch(revision)
+    _, state, percent, revision, whitelist = fields[:5]
+    if (state not in {"open", "paused"} or not REVISION.fullmatch(revision)
         or not PERCENT.fullmatch(percent) or int(percent) > 100):
         raise ValueError("Invalid shared registration policy. Pause safely before replacing it.")
     allowlist = validate_allowlist(whitelist.split(",") if whitelist else [])
-    return {"state": state, "percent": int(percent), "revision": revision, "allowlistCount": len(allowlist)}
+    record = {"state": state, "percent": int(percent), "revision": revision, "allowlistCount": len(allowlist)}
+    if split_policy:
+        if not PERCENT.fullmatch(fields[5]) or int(fields[5]) > 100:
+            raise ValueError("Invalid Google registration percentage.")
+        record["googlePercent"] = int(fields[5])
+    return record
+
+
+def encode_policy(state, percent, revision, allowlist, google_percent):
+    if google_percent is None:
+        return f"v1|{state}|{percent}|{revision}|{allowlist}"
+    return f"v2|{state}|{percent}|{revision}|{allowlist}|{google_percent}"
 
 
 def stage_decision(stats, current, now):
@@ -116,7 +128,7 @@ def command_reply(sock, wire, *command):
         size = int(value)
         if size == -1:
             return None
-        if 0 <= size <= 48 + 65 * MAX_ALLOWLIST:
+        if 0 <= size <= 52 + 65 * MAX_ALLOWLIST:
             body = wire.read(size + 2)
             if len(body) == size + 2 and body.endswith(b"\r\n"):
                 return body[:-2].decode("ascii")
@@ -180,6 +192,9 @@ def main():
     update.add_argument("--percent", required=True, type=int, choices=range(101), metavar="0..100")
     update.add_argument("--expect", required=True, help="Revision returned by status, or missing")
     update.add_argument("--allowlist-file", type=Path, help="Private file with one lowercase locator HMAC per line")
+    google = update.add_mutually_exclusive_group()
+    google.add_argument("--google-percent", type=int, choices=range(101), metavar="0..100")
+    google.add_argument("--legacy-format", action="store_true", help="Restore the v1 allowlist-only Google policy before rollback")
     advance = commands.add_parser("advance", help="Evaluate recent A/B metrics for the live policy revision")
     advance.add_argument("--expect", required=True, help="Revision returned by status")
     advance.add_argument("--stats-file", required=True, type=Path, help="Private JSON observation from production A/B")
@@ -206,9 +221,13 @@ def main():
         else:
             if options.expect != "missing" and not REVISION.fullmatch(options.expect):
                 raise ValueError("Expected revision is invalid.")
+            raw = redis_call(options, "GET", KEY)
+            current = status(raw)
+            if current["revision"] != options.expect:
+                raise ValueError("Registration policy changed. Read its current revision before retrying.")
+            current_allowlist = raw.split("|")[4] if raw else ""
+            google_percent = current.get("googlePercent")
             if options.command == "advance":
-                raw = redis_call(options, "GET", KEY)
-                current = status(raw)
                 if current["state"] != "open" or current["revision"] != options.expect:
                     raise ValueError("Stage evaluation requires the current open policy revision.")
                 try:
@@ -220,13 +239,17 @@ def main():
                     print(json.dumps({**current, "decision": decision}))
                     return
                 state = "paused" if decision == "pause" else "open"
-                policy = f"v1|{state}|{percent}|{revision}|{raw.split('|', 4)[4]}"
+                policy = encode_policy(state, percent, revision, current_allowlist, google_percent)
             else:
-                allowlist = validate_allowlist(
-                    private_text(options.allowlist_file, MAX_ALLOWLIST * 65).splitlines()
-                    if options.allowlist_file else []
-                )
-                policy = f"v1|open|{options.percent}|{revision}|{','.join(allowlist)}"
+                allowlist = current_allowlist
+                if options.allowlist_file:
+                    allowlist = ",".join(validate_allowlist(
+                        private_text(options.allowlist_file, MAX_ALLOWLIST * 65).splitlines()))
+                if options.legacy_format:
+                    google_percent = None
+                elif options.google_percent is not None:
+                    google_percent = options.google_percent
+                policy = encode_policy("open", options.percent, revision, allowlist, google_percent)
             activated_at = int(time.time())
             if redis_call(options, "EVAL", COMPARE_AND_SET, "1", KEY, options.expect, payload=policy) != 1:
                 raise ValueError("Registration policy changed. Read its current revision before retrying.")

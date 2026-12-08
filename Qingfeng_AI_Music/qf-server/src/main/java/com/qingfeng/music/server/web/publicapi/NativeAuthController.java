@@ -167,9 +167,11 @@ public class NativeAuthController {
         if(proof!=null)value=proof.locator().value();
         String target=value;
         var client=client(routing,route);var caps=client.capabilities();
-        if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
         boolean routedRegistration=route!=null&&route.newAccount()&&!"bind".equals(purpose);
-        if(routedRegistration&&!("email".equals(channel)?caps.emailRegistration():caps.phoneRegistration()))throw unavailable();
+        if(routedRegistration&&"phone".equals(channel)&&(!caps.phone()||!caps.phoneRegistration()))
+            throw new Failure(409,"LOGIN_PHONE_REGISTRATION_UNAVAILABLE","暂不支持手机号注册，请使用邮箱注册。");
+        if("email".equals(channel)?!emailEnabled||!caps.emailCode()||("reset".equals(purpose)&&!caps.reset()):!phoneEnabled||!caps.phone())throw unavailable();
+        if(routedRegistration&&"email".equals(channel)&&!caps.emailRegistration())throw unavailable();
         return withFlow(request,true,routing,slot -> {
             if(routing!=null)rate(request,target,true);
             String event="register".equals(purpose)||routedRegistration?"Register":"reset".equals(purpose)?"ForgotPassword":"SignIn";

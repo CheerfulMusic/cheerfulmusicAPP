@@ -33,6 +33,20 @@ class NativeLoginRateLimiterTest {
                 ()->limiter.acquire("different-ip","four@example.test",true)).retryAfter());
         time.now+=3_600_000;limiter.acquire("venue","four@example.test",true);
     }
+    @Test void dailySendingBudgetCapsSuccessiveHoursAcrossIpAddresses() {
+        var time=new Time();
+        var limiter=new NativeLoginRateLimiter(new LoginTrafficPolicy(180,60,600,20,60,2,2,3),time);
+        limiter.acquire("first-ip","one@example.test",true);
+        limiter.acquire("first-ip","two@example.test",true);
+        time.now+=3_600_000;
+        limiter.acquire("second-ip","three@example.test",true);
+        assertEquals(82_800,assertThrows(NativeLoginRateLimiter.Limited.class,
+                ()->limiter.acquire("third-ip","four@example.test",true)).retryAfter());
+        limiter.acquire("third-ip","four@example.test",false);
+        time.now+=82_800_000;
+        limiter.acquire("third-ip","four@example.test",true);
+    }
+
     @Test void recipientHourlyAndVerificationCapsRemainIndependentOfTheVenueBudget() {
         var time=new Time();var limiter=new NativeLoginRateLimiter(SUMMIT,time);
         for(int i=0;i<5;i++){limiter.acquire("venue","one@example.test",true);time.now+=61_000;}

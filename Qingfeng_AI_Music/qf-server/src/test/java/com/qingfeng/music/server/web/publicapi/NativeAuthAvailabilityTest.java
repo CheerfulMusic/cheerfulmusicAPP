@@ -23,6 +23,43 @@ class NativeAuthAvailabilityTest {
             .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("LOGIN_UNAVAILABLE"));
     }
     @SuppressWarnings("unchecked")
+    @Test void missingPhoneRegistrationCapabilityDoesNotBlockExistingPhoneLogin()throws Exception {
+        ObjectProvider<LogtoNativeClient> clients=mock(ObjectProvider.class);
+        ObjectProvider<LogtoAccountRouter> routers=mock(ObjectProvider.class);
+        var cloud=mock(LogtoNativeClient.class);var local=mock(LogtoNativeClient.class);
+        var router=mock(LogtoAccountRouter.class);var identity=mock(IdentityApi.class);
+        var fresh=new LogtoAccountRouter.Choice(LogtoAccountRouter.Kind.NEW,"local",null,null,null);
+        var existing=new LogtoAccountRouter.Choice(LogtoAccountRouter.Kind.CLOUD,"cloud","subject","owner","subject");
+        when(clients.getIfAvailable()).thenReturn(cloud);
+        when(routers.getIfAvailable()).thenReturn(router);
+        when(identity.resolve(nullable(String.class))).thenReturn(Optional.of("guest"));
+        when(router.resolveForCode(any(),eq(false))).thenReturn(fresh,existing);
+        when(router.client(fresh,cloud)).thenReturn(local);
+        when(router.client(existing,cloud)).thenReturn(cloud);
+        when(local.capabilities()).thenReturn(new LogtoNativeClient.Capabilities(true,true,false,true,true,false));
+        when(cloud.capabilities()).thenReturn(new LogtoNativeClient.Capabilities(true,true,true,true,true,true));
+        when(cloud.begin("SignIn")).thenReturn(mock(LogtoNativeClient.Interaction.class));
+        when(cloud.sendCode(any(),eq("phone"),anyString(),eq("SignIn"))).thenReturn("verification");
+        var controller=new NativeAuthController(clients,identity,mock(LogtoIdentityService.class),
+            new SmsDestinationPolicy(true,false,false,false,false,"",true),
+            new NativeLoginRateLimiter(LoginTrafficPolicy.defaults(),java.time.Clock.systemUTC()),true,true,false,"cloud");
+        controller.useAccountRouting(routers,mock(ObjectProvider.class));
+        var mvc=MockMvcBuilders.standaloneSetup(controller).build();
+
+        mvc.perform(post("/api/public/auth/native/code").contentType("application/json")
+            .content("""
+                {"channel":"phone","identifier":"+8613800123456","purpose":"sign-in"}
+                """))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("LOGIN_PHONE_REGISTRATION_UNAVAILABLE"));
+        verify(local,never()).begin(anyString());
+        mvc.perform(post("/api/public/auth/native/code").contentType("application/json")
+            .content("""
+                {"channel":"phone","identifier":"+8613900123456","purpose":"sign-in"}
+                """))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.sent").value(true));
+    }
+
+    @SuppressWarnings("unchecked")
     @Test void hourlyThrottleReportsRemainingHourInsteadOfOneMinute()throws Exception {
         ObjectProvider<LogtoNativeClient> clients=mock(ObjectProvider.class);
         var client=mock(LogtoNativeClient.class);var identity=mock(IdentityApi.class);

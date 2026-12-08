@@ -41,6 +41,7 @@ import static org.mockito.Mockito.*;
 /** Real HTTP Experience/OIDC/ES384 protocol fixture; no real messages, passwords or provider credentials. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={
     "spring.datasource.url=jdbc:h2:mem:native_auth;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+    "qingfeng.auth.rate-limit.http-write-ip-per-minute=300",
     "qingfeng.auth.logto.email-enabled=true","qingfeng.auth.logto.phone-enabled=true","qingfeng.auth.logto.phone-international-enabled=true",
     "qingfeng.auth.sms-bridge.enabled=true","qingfeng.auth.sms-bridge.bearer-secret=fixture_bridge_secret_with_at_least_43_safe_characters",
     "qingfeng.auth.sms-bridge.international.enabled=true","qingfeng.auth.sms-bridge.international.allowed-regions=GB",
@@ -499,7 +500,7 @@ class NativeAuthenticationIntegrationTest {
 
     @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="qf.auth.venue.enabled",matches="true")
-    void googleRegistrationUsesLocalOidcAndPreservesTheSameOwnerOnReturn(){
+    void googleRegistrationUsesLocalOidcAndPreservesTheSameOwnerOnReturn()throws Exception{
         var router=routers.getObject();
         var guest=identity.create();
         String address="new-google@gmail.com";
@@ -518,10 +519,30 @@ class NativeAuthenticationIntegrationTest {
         try {
             assertEquals(signed.creatorId(),router.signInWithGoogle(returning.token(),returning.creatorId(),
                 "new-google",address,credential,"fixture-google").creatorId());
+
+            var emailBrowser=browser();
+            assertNotEquals(signed.creatorId(),emailBrowser.creator());
+            venueHttp("send email OTP after Google registration",code(emailBrowser,"email",address,"sign-in"),200);
+            venueHttp("verify email OTP after Google registration",post(emailBrowser,"/email/sign-in",
+                Map.of("email",address,"code","123456")),200);
+            assertEquals(signed.creatorId(),identity.resolve(cookie(emailBrowser)).orElseThrow());
+            assertEquals(0,credits.balance(emailBrowser.creator()),"OTP must not reward the separate browser's guest");
         } finally {
             venueRegistrationOpen=true;
         }
-        assertEquals(19,credits.balance(signed.creatorId()));
+        String localIssuer=issuerAt(VENUE_LOCAL.getAddress().getPort());
+        String localSubject=LogtoAccountRouter.subjectHash(localIssuer,subject(address));
+        String owner=signed.creatorId();
+        assertEquals(List.of(List.of(localIssuer,localSubject,localSubject)),db.query(
+            "SELECT issuer,subject_hash,canonical_hash FROM logto_login_route WHERE creator_id=?",
+            (row,n)->List.of(row.getString(1),row.getString(2),row.getString(3)),owner));
+        assertEquals(List.of(List.of(localSubject,owner)),db.query(
+            "SELECT subject_hash,creator_id FROM creator_oidc_identity WHERE LOWER(email)=LOWER(?)",
+            (row,n)->List.of(row.getString(1),row.getString(2)),address));
+        assertFalse(USERS.contains(address));
+        assertEquals(List.of(19L),db.queryForList(
+            "SELECT amount FROM credit_ledger WHERE owner_id=? AND reference_id=?",Long.class,owner,"first-login:"+owner));
+        assertEquals(19,credits.balance(owner));
     }
 
     @Test

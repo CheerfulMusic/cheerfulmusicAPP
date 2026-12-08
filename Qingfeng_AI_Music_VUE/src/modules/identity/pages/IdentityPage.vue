@@ -93,7 +93,7 @@ onMounted(async () => {
     if (result === 'link_required') {
       await nextTick()
       showGoogleLinkDialog()
-    } else if (result === 'verification_required' || logtoResult === 'verification_required') {
+    } else if (logtoResult === 'verification_required') {
       await nextTick()
       showLoginDialog()
     }

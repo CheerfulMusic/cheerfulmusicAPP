@@ -203,6 +203,7 @@ function showFailure(failure: unknown, requestingCode = false) {
   notice.value = ''
   error.value = api?.code === 'LOGIN_REGION_UNAVAILABLE' ? regionMessage.value : nativeLoginError(api?.code, api?.status)
   if (api?.code === 'LOGIN_FLOW_EXPIRED') {
+    delete resendAt.value[codeKey.value]
     code.value = ''; sentCodeKey.value = ''
     if (linkingGoogle.value) error.value = '请重新发送验证码。如果仍然失败，请关闭弹窗后重新使用 Google 登录。'
   }
