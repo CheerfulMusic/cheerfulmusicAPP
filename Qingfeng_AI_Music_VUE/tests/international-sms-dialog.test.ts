@@ -152,10 +152,13 @@ describe('international SMS sign-in', () => {
     expect(auth.send).not.toHaveBeenCalled()
   })
 
-  it('discards the local challenge when the server reports expiry', async () => {
-    auth.signIn.mockRejectedValueOnce(new ApiError('expired', 409, 'LOGIN_FLOW_EXPIRED'))
+  it.each(['phone', 'email'])('discards the %s challenge and allows resending when the server reports expiry', async channel => {
+    const signIn = channel === 'phone' ? auth.signIn : auth.emailCode
+    signIn.mockRejectedValueOnce(new ApiError('expired', 409, 'LOGIN_FLOW_EXPIRED'))
+    auth.status.mockResolvedValueOnce({ emailCodeEnabled: true, emailPasswordEnabled: false, phoneEnabled: true, phoneAllowedRegions: ['CN'] })
     const dialog = await phoneDialog()
-    await dialog.find('#login-phone').setValue('13800123456')
+    if (channel === 'email') await dialog.findAll('.method-switch button')[0]!.trigger('click')
+    await dialog.find(channel === 'phone' ? '#login-phone' : '#login-email').setValue(channel === 'phone' ? '13800123456' : 'singer@example.com')
     await dialog.find('.send-code').trigger('click')
     await flushPromises()
     await dialog.find('#login-code').setValue('654321')
@@ -164,7 +167,11 @@ describe('international SMS sign-in', () => {
     expect(dialog.find('#login-feedback').text()).toContain('验证已过期')
     await dialog.find('#login-code').setValue('654321')
     await dialog.find('form').trigger('submit')
-    expect(auth.signIn).toHaveBeenCalledTimes(1)
+    expect(signIn).toHaveBeenCalledTimes(1)
+    expect(dialog.get('.send-code').attributes('disabled')).toBeUndefined()
+    await dialog.get('.send-code').trigger('click')
+    await flushPromises()
+    expect(auth.send).toHaveBeenCalledTimes(2)
   })
 
   it('sends for approved GB and blocks a Guernsey number entered under the same +44 selector', async () => {
