@@ -39,6 +39,90 @@ beforeEach(()=>{
 afterEach(()=>{app?.unmount();app=undefined;request.mockReset();vi.useRealTimers();Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'})})
 async function mountOrders(){const root=document.createElement('div');app=createApp(CreditsPanel,{mode:'orders'});app.mount(root);await flush();return root}
 
+it('keeps the WeChat pending order, balance, and actions visible throughout background verification', async () => {
+  vi.useFakeTimers()
+  const pack={id:'standard-USD',title:'300 credits',credits:300,amount:25.9,currency:'USD'}
+  const original=request.getMockImplementation()!
+  let waitForOrder: Promise<void> | undefined
+  let readStarted=0
+  request.mockImplementation(async (path:string,...args:RequestTail)=>{
+    if(path==='app/stripe/membership') return {available:true, provider:'wechat', plan:'basic',
+      status:'active', paidUntil:'2099-01-01T00:00:00Z', ...(paid ? {} : {wechatPendingOrderId:id})}
+    if(path==='app/stripe/catalog') return {enabled:true,packages:[pack]}
+    if(path==='app/credits') return {enabled:true,balance:paid?172:72,musicCost:5}
+    if(path===`app/stripe/orders/${id}`) { ++readStarted; await waitForOrder; return order() }
+    return original(path,...args)
+  })
+  const root=document.createElement('div')
+  app=createApp(RechargePage,{embedded:true})
+  app.component('RouterLink',defineComponent({props:['to'],setup(p,{slots}){return()=>h('a',{href:p.to},slots.default?.())}}))
+  app.mount(root); await flush()
+  root.querySelectorAll<HTMLButtonElement>('.recharge-tabs button')[1]!.click()
+  const pending=()=>root.querySelector('[data-testid="recharge-pending-orders"]')
+  const resolve=()=>root.querySelector<HTMLButtonElement>('.resolve-payment')
+  const pay=()=>root.querySelector<HTMLButtonElement>('.credit-purchase .pay-button')
+  const initialOrder=pending(), initialAction=resolve(), initialUrl=location.href
+  expect(initialOrder).not.toBeNull()
+  expect(initialAction?.disabled).toBe(false)
+
+  let finishOrder!:()=>void
+  const holdNextCheck=()=>{ waitForOrder=new Promise(resolve=>{finishOrder=resolve}) }
+  holdNextCheck()
+  const previousReads=readStarted
+  await vi.advanceTimersByTimeAsync(5000); await flush()
+  expect(readStarted).toBeGreaterThan(previousReads)
+  expect(pending()).toBe(initialOrder)
+  expect(resolve()).toBe(initialAction)
+  expect(resolve()?.disabled).toBe(false)
+  expect(pay()?.style.display).toBe('none')
+  expect(root.querySelector('.recharge-account')?.textContent).toContain('当前积分72')
+  expect(location.href).toBe(initialUrl)
+  finishOrder(); await flush()
+  expect(pending()).toBe(initialOrder)
+
+  holdNextCheck()
+  await vi.advanceTimersByTimeAsync(5000); await flush()
+  expect(pending()).toBe(initialOrder)
+  paid=true
+  finishOrder(); await flush()
+  expect(pending()).toBeNull()
+  expect(resolve()).toBeNull()
+  expect(root.querySelector('.recharge-account')?.textContent).toContain('当前积分172')
+  expect(announceCreditsChanged).toHaveBeenCalled()
+  expect(request.mock.calls.filter(([,method])=>method==='POST')).toEqual([])
+})
+
+it('waits for an in-flight background check before starting another purchase', async () => {
+  const pack={id:'standard-USD',title:'300 credits',credits:300,amount:25.9,currency:'USD'}
+  const original=request.getMockImplementation()!
+  let finishHistory!:()=>void
+  let holdHistory: Promise<void> | undefined
+  request.mockImplementation(async (path:string,...args:RequestTail)=>{
+    if(path==='app/stripe/membership') return {available:false,plans:[]}
+    if(path==='app/stripe/catalog') return {enabled:true,packages:[pack]}
+    if(path==='app/stripe/orders' && args[0]!=='POST') {
+      await holdHistory
+      return {orders:holdHistory?[order()]:[]}
+    }
+    return original(path,...args)
+  })
+  const root=document.createElement('div')
+  app=createApp(RechargePage,{embedded:true})
+  app.component('RouterLink',defineComponent({props:['to'],setup(p,{slots}){return()=>h('a',{href:p.to},slots.default?.())}}))
+  app.mount(root); await flush()
+  root.querySelectorAll<HTMLButtonElement>('.recharge-tabs button')[1]!.click()
+  const pay=root.querySelector<HTMLButtonElement>('.credit-purchase .pay-button')!
+  expect(pay.disabled).toBe(false)
+  holdHistory=new Promise(resolve=>{finishHistory=resolve})
+  window.dispatchEvent(new Event('focus')); await flush()
+  expect(pay.disabled).toBe(false)
+  pay.click(); pay.click()
+  expect(request.mock.calls.filter(([,method])=>method==='POST')).toEqual([])
+  finishHistory(); await flush()
+  expect(document.querySelector('[data-testid="payment-guidance"]')?.textContent).toContain(id)
+  expect(request.mock.calls.filter(([,method])=>method==='POST')).toEqual([])
+})
+
 it('sends the real slider wallet SKU for a CNY quote and labels USD as the catalog price',async()=>{
   paid=true
   const pack={id:'member-pack-v1-1300-r0-USD',title:'100 credits',amount:13,currency:'USD',credits:100}
