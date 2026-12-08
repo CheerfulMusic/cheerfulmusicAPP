@@ -61,7 +61,7 @@ it('switches homepages in both directions while preserving the query and fragmen
   }
 })
 
-it('shows the language switch in the mobile home header and in the menu on other pages', async () => {
+it('keeps the language switch in the mobile header on the home and inner pages', async () => {
   vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }))
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ enabled: false, authenticated: false })))
   const router = createTestRouter()
@@ -80,13 +80,21 @@ it('shows the language switch in the mobile home header and in the menu on other
     await wrapper.get('.mobile-menu-toggle').trigger('click')
     expect(wrapper.get('.consumer-mobile-menu').find('.language-switch').exists()).toBe(false)
 
-    await router.push('/create')
-    expect(wrapper.find('.consumer-header .language-switch').exists()).toBe(false)
+    await router.push('/create?draft=test-draft')
+    await wrapper.get('.consumer-header .language-switch button[lang="zh-CN"]').trigger('click')
+    expect(router.currentRoute.value.fullPath).toBe('/create?draft=test-draft')
+    expect(locale.value).toBe('zh-CN')
     await wrapper.get('.mobile-menu-toggle').trigger('click')
-    expect(wrapper.get('.consumer-mobile-menu').find('.language-switch').exists()).toBe(true)
+    expect(wrapper.get('.consumer-mobile-menu').find('.language-switch').exists()).toBe(false)
+
+    await router.push('/discover?q=rock#discover-tracks')
+    await wrapper.get('.consumer-header .language-switch button[lang="en"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/en/discover?q=rock#discover-tracks')
   } finally {
     wrapper.unmount()
     vi.unstubAllGlobals()
+    setLocale('zh-CN')
   }
 })
 
