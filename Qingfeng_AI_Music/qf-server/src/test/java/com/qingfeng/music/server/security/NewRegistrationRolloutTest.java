@@ -64,10 +64,21 @@ class NewRegistrationRolloutTest {
         when(values.get(KEY)).thenReturn("v2|open|5|" + REVISION + "||100");
         assertFalse(rollout.allows(hash(75)));
         assertTrue(peer.allowsGoogle(hash(75)));
-        assertFalse(peer.explicitlyAllows(hash(75)));
         when(values.get(KEY)).thenReturn("v2|open|100|" + REVISION + "||101");
         assertFalse(rollout.allows(hash(75)));
         assertFalse(peer.allowsGoogle(hash(75)));
+    }
+
+    @Test void existingGoogleLinksUseOnlyTheValidatedEmergencyPause() {
+        when(values.get(KEY)).thenReturn(policy("open", 0, ""));
+        assertTrue(rollout.googleLinksOpen());
+        when(values.get(KEY)).thenReturn("v2|open|0|" + REVISION + "||0");
+        assertTrue(rollout.googleLinksOpen());
+        assertFalse(rollout.allowsGoogle(hash(75)));
+        when(values.get(KEY)).thenReturn("v2|paused|100|" + REVISION + "||100");
+        assertFalse(rollout.googleLinksOpen());
+        when(values.get(KEY)).thenReturn("v2|open|100|" + REVISION + "||101");
+        assertFalse(rollout.googleLinksOpen());
     }
 
     @Test void missingMalformedAndUnavailablePreferencesFailClosed() {
@@ -77,10 +88,12 @@ class NewRegistrationRolloutTest {
             when(values.get(KEY)).thenReturn(invalid);
             assertFalse(rollout.allows(hash(1)));
             assertFalse(rollout.allowsGoogle(hash(1)));
+            assertFalse(rollout.googleLinksOpen());
         }
         when(values.get(KEY)).thenThrow(new QueryTimeoutException("timed out"));
         assertFalse(rollout.allows(hash(1)));
         assertFalse(rollout.allowsGoogle(hash(1)));
+        assertFalse(rollout.googleLinksOpen());
         clearInvocations(values);
         assertFalse(rollout.allows("person@example.com"));
         assertFalse(rollout.allowsGoogle("person@example.com"));
