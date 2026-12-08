@@ -1,5 +1,6 @@
 /** Chinese source copy is the stable message key; business option values stay unchanged. */
 export const english: Record<string, string> = {
+  '领取地点': 'Pickup location',
   '名称审核中': 'Album name under review',
   '专辑已保存，名称审核通过后可公开。': 'Your album is saved. You can publish it after the name has been approved.',
   '专辑已公开，请查看各项审核状态。': 'Your album is public. Check each item for review results.',
