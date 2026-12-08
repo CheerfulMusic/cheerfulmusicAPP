@@ -4,16 +4,24 @@ import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, type App } from 'vue'
 import SharePanel from '../src/modules/works/components/SharePanel.vue'
+import type { PlatformKind } from '../src/platform/contracts'
 import { setLocale } from '../src/shared/i18n'
 import type { PlayableTrack } from '../src/shared/player/store'
 import type { Revision, AudioAsset } from '../src/modules/works/api/detail'
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn(), lyrics: vi.fn(), createVideo: vi.fn(), youtubeAccount: vi.fn() }))
+const mocks = vi.hoisted(() => ({ create: vi.fn(), get: vi.fn(), revoke: vi.fn(), revokeVersion: vi.fn(), internationalPoster: vi.fn(), shareCard: vi.fn(), qr: vi.fn(), lyrics: vi.fn(), createVideo: vi.fn(), youtubeAccount: vi.fn(), platformKind: 'web' as PlatformKind }))
 vi.mock('../src/modules/works/api/detail', () => ({ createShare: mocks.create, getSongShareStatus: mocks.get,
   revokeShares: mocks.revoke, revokeSongShare: mocks.revokeVersion, getPlaybackLyrics: mocks.lyrics,
   createSongShareVideo: mocks.createVideo, songShareVideoSource: () => '/same-origin-render-audio', songShareVideoFile: () => '/fake-video.mp4' }))
 vi.mock('../src/modules/works/api/youtube', () => ({ youtubeAccount: mocks.youtubeAccount }))
-vi.mock('../src/shared/http/api-client', () => ({ currentCreatorId: () => 'owner-a', apiUrl: (s: string) => '/api/' + s }))
+vi.mock('../src/platform', async importOriginal => {
+  const { platform } = await importOriginal<typeof import('../src/platform')>()
+  return { platform: { ...platform, get kind() { return mocks.platformKind } } }
+})
+vi.mock('../src/shared/http/api-client', () => ({
+  currentCreatorId: () => 'owner-a',
+  apiUrl: (s: string) => (mocks.platformKind === 'web' ? '' : location.origin) + '/api/' + s,
+}))
 const player = reactive({
   current: null as PlayableTrack | null,
   playing: false,
@@ -75,6 +83,7 @@ function harmonyMobileAgent(device: 'Phone' | 'Tablet') {
 const shareLink = () => document.querySelector<HTMLInputElement>('.international-share-link input#song-share-link')
 const shareTitle = () => document.querySelector('.international-song-details h3')?.textContent
 const channelGrid = () => document.querySelector('.international-share-channels')!
+const headerActions = () => document.querySelectorAll('.international-share-header :is(button, a, summary)')
 const copyLinkButton = () => document.querySelector<HTMLButtonElement>('.international-share-link button')!
 const richCard = () => document.querySelector('.international-rich-share')!
 const cardImage = new Blob(['share card image'], { type: 'image/png' })
@@ -85,6 +94,7 @@ function openPosterCustomization() {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.platformKind = 'web'
   player.current = null; player.playing = false; player.starting = false
   setLocale('zh-CN')
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value() { this.open = true } })
@@ -714,9 +724,8 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(new URL(channels[4]!.href).searchParams.get('url')).toBe(expectedUrl + (english ? '&card=x' : '?card=x'))
     expect(entries.at(-1)?.tagName).toBe('BUTTON')
     expect(entries.at(-1)?.querySelector('.international-more-icon')).not.toBeNull()
-    const xPreview = panel.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
-    expect(xPreview.textContent?.trim()).toBe(english ? 'Preview X player' : '预览 X 播放器')
-    expect(xPreview.href).toBe(new URL('/song/' + token + '/x-player' + (english ? '?lang=en' : ''), location.origin).href)
+    expect(headerActions()).toHaveLength(1)
+    expect(headerActions()[0]?.getAttribute('aria-label')).toBe(english ? 'Close sharing' : '关闭分享')
     expect(shareLink()?.value).toBe(expectedUrl)
     const copyLabel = english ? 'Copy Link' : '复制本曲链接'
     expect(copyLinkButton().getAttribute('aria-label')).toBe(copyLabel)
@@ -742,25 +751,27 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(player.toggle).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'X11; Linux x86_64'])(
+  it.each(['iPhone', 'Android Chrome/130.0', 'iPhone MicroMessenger/8.0.60', 'WindowsWechat/test', 'X11; Linux x86_64'])(
     'keeps the poster on %s and offers More Options in the desktop grid', async userAgent => {
     vi.stubGlobal('navigator', { userAgent })
     mocks.get.mockResolvedValue(active(token, '夜 & Day 🎵', shortCode))
     mount(); await flush()
     const entries = channelGrid().querySelectorAll(':scope > :is(a, button)')
-    const desktop = userAgent.startsWith('X11')
+    const desktop = userAgent.startsWith('X11') || userAgent.includes('WindowsWechat')
     expect(entries).toHaveLength(desktop ? 8 : 5)
+    expect(headerActions()).toHaveLength(1)
     const more = button(language === 'en' ? 'More Options' : '更多选项', channelGrid())
     if (desktop) expect(entries[entries.length - 1]).toBe(more)
     else expect(more).toBeUndefined()
     expect(channelGrid().querySelector('img[src$="/email.svg"]')).toBeNull()
     const downloads = document.querySelectorAll('a[download]')
     const posterLabel = language === 'en' ? 'Download Poster' : '下载海报'
-    if (userAgent.includes('iPhone')) {
+    const insideWechat = /MicroMessenger|WindowsWechat/.test(userAgent)
+    if (insideWechat || userAgent.includes('iPhone')) {
       expect(downloads).toHaveLength(0)
       expect(button(posterLabel, richCard())).toBeDefined()
       expect(richCard().querySelector('img.international-share-card-image')?.getAttribute('src'))
-        .toMatch(userAgent.includes('MicroMessenger') ? /^data:image\/png;base64,.+/ : /^blob:/)
+        .toMatch(insideWechat ? /^data:image\/png;base64,.+/ : /^blob:/)
     } else {
       expect(downloads).toHaveLength(1)
       const download = downloads[0]!
@@ -781,7 +792,7 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
     expect(document.querySelector('.international-share-channels')).toBeNull()
     expect(document.querySelector('.international-share-link')).toBeNull()
     expect(document.querySelector('.international-public-note')).toBeNull()
-    expect(document.querySelector('.international-brand-menu a[href*="/x-player"]')).toBeNull()
+    expect(headerActions()).toHaveLength(1)
     expect(mocks.create).not.toHaveBeenCalled()
     expect(button(language === 'en' ? 'Enable public listening' : '启用公开试听').closest('.song-share-manage')).not.toBeNull()
   })
@@ -823,7 +834,18 @@ describe.each(['zh-CN', 'en'] as const)('shared share panel in %s', language => 
 describe('share panel system actions', () => {
   beforeEach(() => setLocale('en'))
 
-  it('uses the trusted daily override for outbound short links and opens the short route locally', async () => {
+  it.each(['ios', 'android'] as const)('renders only the close action in the %s app share header', async kind => {
+    mocks.platformKind = kind
+    mocks.get.mockResolvedValue(active())
+    mount(); await flush()
+
+    expect(headerActions()).toHaveLength(1)
+    expect(headerActions()[0]?.getAttribute('aria-label')).toBe('Close sharing')
+    expect(channel('wechat')).toBeTruthy()
+    expect(document.querySelector('.song-share-manage > summary')?.textContent).toBe('Manage sharing')
+  })
+
+  it('uses the trusted daily override for outbound short links', async () => {
     vi.stubEnv('VITE_SONG_SHARE_ORIGIN', 'https://cheerfulmusic.com')
     mocks.get.mockResolvedValue(active(token, '我的歌', shortCode))
     mount(); await flush()
@@ -832,13 +854,8 @@ describe('share panel system actions', () => {
     expect(clickChannel('wechat')).toBe(false)
     await flush()
     expect(mocks.qr).toHaveBeenCalledExactlyOnceWith(publicAddress + '?lang=en', undefined)
-    const listening = [...document.querySelectorAll<HTMLAnchorElement>('.international-brand-menu a')]
-      .find(anchor => anchor.textContent?.trim() === 'Open listening page')
-    expect(listening?.href).toBe(new URL('/s/' + shortCode + '?lang=en', location.origin).href)
     const x = document.querySelector<HTMLAnchorElement>('.international-share-channels a[href^="https://twitter.com/"]')!
     expect(new URL(x.href).searchParams.get('url')).toBe(publicAddress + '?lang=en&card=x')
-    const xPreview = document.querySelector<HTMLAnchorElement>('.international-brand-menu a[href*="/x-player"]')!
-    expect(xPreview.href).toBe(new URL('/song/' + token + '/x-player?lang=en', location.origin).href)
   })
 
   it('keeps the same-origin link when the share origin override is untrusted', async () => {
