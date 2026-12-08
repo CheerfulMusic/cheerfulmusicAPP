@@ -1,0 +1,3 @@
+user login-registration-read-a reset on #REGISTRATION_READ_A_SHA256 -@all resetkeys resetchannels ~qingfeng:login:registration:rollout:v1 +auth +hello +ping +select +client|setname +get
+user login-registration-read-b reset on #REGISTRATION_READ_B_SHA256 -@all resetkeys resetchannels ~qingfeng:login:registration:rollout:v1 +auth +hello +ping +select +client|setname +get
+user login-registration-operator reset on #REGISTRATION_OPERATOR_SHA256 -@all resetkeys resetchannels ~qingfeng:login:registration:rollout:v1 +auth +ping +select +get +set +eval
