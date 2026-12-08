@@ -132,9 +132,15 @@ public final class OssMediaFileStore implements MediaFileStore {
         return false;
     }
     public InputStream open(String value)throws IOException{
-        try{var object=client.getObject(bucket,key(value));return new FilterInputStream(object.getObjectContent()){
+        long started=System.nanoTime();
+        try{var object=client.getObject(bucket,key(value));
+            if (Thread.currentThread().getName().equals("song-share-video"))
+                java.util.logging.Logger.getLogger(getClass().getName()).info("share_video_material source=oss status="
+                        +(object.getResponse()==null?200:object.getResponse().getStatusCode())
+                        +" elapsedMs="+((System.nanoTime()-started)/1_000_000));
+            return new FilterInputStream(object.getObjectContent()){
             public void close()throws IOException{object.close();}
-        };}catch(RuntimeException e){throw new IOException("云端音频暂不可用");}
+        };}catch(RuntimeException e){throw new IOException("云端音频暂不可用",e);}
     }
     public InputStream open(String value,long offset)throws IOException{
         try{var request=new GetObjectRequest(bucket,key(value));request.setRange(offset,-1);
