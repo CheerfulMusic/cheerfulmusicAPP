@@ -106,7 +106,7 @@ final class KieMusicAccounts {
         var reads = metrics.timer("qingfeng.kie.admission.wait","operation","read","scope",scope);
         String prefix = "qingfeng.providers.kie.rate-limit.";
         return new KieRequestLimiter(db,new TransactionTemplate(tx),scope,
-            env.getProperty(prefix+"creates-per-ten-seconds",Integer.class,18),
+            env.getProperty(prefix+"creates-per-ten-seconds",Integer.class,38),
             env.getProperty(prefix+"reads-per-second",Integer.class,8),
             Duration.ofSeconds(env.getProperty(prefix+"max-wait-seconds",Long.class,30L)))
             .recordWaitTimes(ns -> creates.record(ns,TimeUnit.NANOSECONDS),ns -> reads.record(ns,TimeUnit.NANOSECONDS));

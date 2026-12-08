@@ -34,7 +34,7 @@ public final class KieRequestLimiter {
         this.jdbc = Objects.requireNonNull(jdbc);
         if (scope == null || !scope.matches("[A-Za-z0-9:_-]{1,40}"))
             throw new IllegalArgumentException("KIE限流账号标识无效");
-        if (createsPerTenSeconds < 1 || createsPerTenSeconds > (dedicatedAccount ? 10000 : 20))
+        if (createsPerTenSeconds < 1 || createsPerTenSeconds > (dedicatedAccount ? 10000 : 38))
             throw new IllegalArgumentException("KIE新建请求速率无效");
         if (readsPerSecond < 1 || readsPerSecond > (dedicatedAccount ? 1000 : 10))
             throw new IllegalArgumentException("KIE查询速率无效");

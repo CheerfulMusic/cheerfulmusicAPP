@@ -16,6 +16,23 @@ import static org.mockito.Mockito.*;
 @SpringBootTest @ActiveProfiles("test")
 class MusicAccountRateLimitIntegrationTest {
     @Autowired JdbcTemplate db;
+    @Test void primaryAndBothExtraAccountsAcceptThirtyEightAndKeepIndependentBudgets() {
+        var tx=new org.springframework.jdbc.datasource.DataSourceTransactionManager(db.getDataSource());
+        var metrics=new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        String scope="t"+UUID.randomUUID().toString().replace("-", "");
+        var env=new MockEnvironment().withProperty("qingfeng.providers.kie.api-key","fixture-primary")
+            .withProperty("qingfeng.providers.kie.rate-limit.scope",scope)
+            .withProperty("qingfeng.providers.kie.rate-limit.creates-per-ten-seconds","38")
+            .withProperty("qingfeng.providers.kie.music.extra-accounts","b,c")
+            .withProperty("qingfeng.providers.kie.music.accounts.b.api-key","fixture-b")
+            .withProperty("qingfeng.providers.kie.music.accounts.c.api-key","fixture-c");
+        var primary=KieMusicAccounts.limiter(db,tx,env,metrics,scope);
+        var accounts=new KieMusicAccounts(env,primary,db,tx,metrics).all();
+        assertEquals(java.util.List.of("kie-suno","kie-suno:b","kie-suno:c"),accounts.stream().map(KieMusicAccounts.Account::queue).toList());
+        for(var account:accounts)assertDoesNotThrow(account.limiter()::beforeCreate);
+        for(String id:java.util.List.of(scope,"music-b","music-c"))
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM generation_worker_lock WHERE provider=? AND lease_until IS NOT NULL",Integer.class,"kie-rate:"+id+":CREATE"));
+    }
     private ResilientMusicProvider worker(String queue,MusicProvider delegate) {
         var registry=new KieMusicAccounts(new MockEnvironment(),null,db,null,null);
         return new ResilientMusicProvider(delegate,Clock.systemUTC()).withSharedCooldown(()->registry.isCooling(queue),seconds->registry.cooldown(queue,seconds))
