@@ -152,6 +152,8 @@ describe('verification form state', () => {
     expect(resendSeconds(61000,62000)).toBe(0)
   })
   it('maps region restrictions clearly and keeps provider diagnostics out of user errors', () => {
+    expect(nativeLoginError('LOGIN_REGISTRATION_CLOSED',503)).toBe('新用户注册暂未开放，请稍后再试。')
+    expect(nativeLoginError('LOGIN_PHONE_REGISTRATION_UNAVAILABLE',409)).toBe('暂不支持手机号注册，请使用邮箱注册。')
     expect(nativeLoginError('LOGIN_REGION_UNAVAILABLE',400)).toBe('该地区短信暂未开通。')
     const upstream = new ApiError('Logto internal https://provider.example/token secret',503,'LOGIN_UNAVAILABLE')
     expect(nativeLoginError(upstream.code,upstream.status)).toBe('当前登录方式暂不可用，请稍后重试。')
