@@ -3,6 +3,8 @@ import { migrateRecoveryOwner } from '../drafts/recovery'
 import { platform } from '../../platform'
 import {emptyResponseAllowed,validResponse} from './response-contracts'
 import { uploadRequest } from './upload-request'
+import { confirmCreation } from '../creation/confirmation'
+import { t } from '../i18n'
 export class ApiError extends Error { constructor(message: string, public status: number, public code?: string, public retryAfter?: number) { super(message) } }
 let csrf = '', sessionPromise: Promise<void> | undefined
 let creatorId = '', associatedGuest = ''
@@ -84,10 +86,21 @@ async function confirmedResponse<T>(path: string, method: string, timeoutMs: num
       typeof cost !== 'number' || !Number.isSafeInteger(cost) || cost < 0) ||
       entries.reduce((sum, [,cost]) => sum + Number(cost), 0) !== quote.total) throw invalidResponse()
   const en = document.documentElement.lang.toLowerCase().startsWith('en')
-  const unit = en ? 'credits' : '积分'
-  const items = entries.map(([item,cost]) => `${creationItems[item as keyof typeof creationItems][en ? 1 : 0]}  ${cost} ${unit}`)
-  items.push(en ? `Confirm creation for ${quote.total} credits?` : `本次合计 ${quote.total} 积分，确认创作？`)
-  if (!window.confirm(items.join('\n'))) throw new ApiError(en ? 'Creation cancelled.' : '已取消本次创作。', 428, 'CREATION_CANCELLED')
+  const owner = currentCreatorId()
+  const music = entries.some(([item]) => item === 'MUSIC')
+  let accepted: boolean
+  try { accepted = await confirmCreation({
+    kind: music ? 'music' : entries.some(([item]) => item === 'LYRICS') ? 'lyrics' : undefined,
+    title: t(music ? '确认生成音乐' : entries.some(([item]) => item === 'LYRICS') ? '确认生成歌词' : '确认创作'),
+    message: t(quote.total === 0 ? '本次免费，确认后开始创作。' : '确认后将按以下费用开始创作。'),
+    confirmLabel: t(music ? '开始生成音乐' : entries.some(([item]) => item === 'LYRICS') ? '开始生成歌词' : '开始创作'),
+    items: entries.map(([item,cost]) => ({ label: creationItems[item as keyof typeof creationItems][en ? 1 : 0], cost: Number(cost) })),
+    total: quote.total,
+  }) } catch (cause) {
+    throw new ApiError(cause instanceof Error ? cause.message : t('创作确认已中断，请返回作品后重新确认。'),409,'CREATION_CONFIRMATION_INTERRUPTED')
+  }
+  if (!accepted) throw new ApiError(en ? 'Creation cancelled.' : '已取消本次创作。', 428, 'CREATION_CANCELLED')
+  if (owner !== currentCreatorId()) throw new ApiError(t('账号已切换，请刷新后继续。'),409,'CREATOR_SESSION_CHANGED')
   const confirmed = await read(quote.id)
   if (confirmed.kind !== 'result') throw invalidResponse()
   return confirmed.value

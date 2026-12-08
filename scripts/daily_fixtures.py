@@ -77,6 +77,7 @@ def cohort(cache, mysql):
                         cursor.execute(f"CREATE DATABASE `{db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
         with financial.cursor() as cursor:
             for label, prefix in (("migration","integration_migration"), ("credits","integrated_credits"),
+                                  ("songs","song_management"),
                                   ("application","integration_application"), ("legacy40","integration_legacy40"),
                                   ("core40","core40_application"), ("overlap","dispute_overlap"),
                                   ("history","historical_cutover"), ("history","historical_cutover")):

@@ -18,4 +18,5 @@ public class MediaRow {
     public Instant deletedAt;
     public boolean finalizationRequired;
     public String finalizedTitle;
+    public boolean discoverTitleLocked;
 }

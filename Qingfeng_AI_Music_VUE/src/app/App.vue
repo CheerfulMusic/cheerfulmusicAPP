@@ -2,7 +2,11 @@
 import BrowserDownloadHelp from '../shared/BrowserDownloadHelp.vue'
 import MusicMembershipDialog from '../shared/identity/MusicMembershipDialog.vue'
 import { musicAccessNotice } from '../shared/identity/music-membership'
-import { computed, onMounted, onBeforeUnmount } from 'vue'
+import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import CreationConfirmationDialog from '../shared/creation/CreationConfirmationDialog.vue'
+import { interruptCreationConfirmation } from '../shared/creation/confirmation'
+import { accountState } from '../shared/identity/account-state'
+import { logtoState } from '../shared/identity/logto-state'
 import { installListeningSession } from '../shared/player/listening-session'
 import { useRoute } from 'vue-router'
 import { platform } from '../platform'
@@ -14,6 +18,9 @@ import GuestListeningDialog from '../shared/player/GuestListeningDialog.vue'
 import QuickCompletionNotice from '../modules/studio/components/QuickCompletionNotice.vue'
 import AnalyticsConsentBanner from '../modules/analytics/components/AnalyticsConsentBanner.vue'
 const route = useRoute()
+watch(() => route.fullPath, interruptCreationConfirmation)
+watch(() => JSON.stringify([accountState.value.authenticated, accountState.value.email,
+  logtoState.value.authenticated, logtoState.value.email, logtoState.value.phoneMasked]), interruptCreationConfirmation)
 let stopListeningSession: (() => void) | undefined
 onMounted(() => { stopListeningSession = installListeningSession() })
 onBeforeUnmount(() => stopListeningSession?.())
@@ -37,5 +44,6 @@ const standalonePreview = computed(() => import.meta.env.DEV && route.name === '
   </template>
   <AnalyticsConsentBanner />
   <BrowserDownloadHelp />
+  <CreationConfirmationDialog />
   <MusicMembershipDialog v-if="musicAccessNotice" />
 </template>

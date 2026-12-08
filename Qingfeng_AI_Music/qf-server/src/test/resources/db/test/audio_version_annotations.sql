@@ -6,3 +6,5 @@ CREATE TABLE IF NOT EXISTS media_asset_annotation (
  note_version BIGINT NOT NULL DEFAULT 0,
  deleted_at TIMESTAMP(6) NULL
 );
+
+ALTER TABLE IF EXISTS media_asset ADD COLUMN IF NOT EXISTS discover_title_locked BOOLEAN NOT NULL DEFAULT FALSE;
