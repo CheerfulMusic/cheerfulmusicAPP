@@ -4,10 +4,12 @@ import { createPinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { computed } from 'vue'
 import ExploreMusic from '../src/modules/home/components/ExploreMusic.vue'
+import PlaylistDetails from '../src/modules/home/components/PlaylistDetails.vue'
 import { getDiscoverShelves } from '../src/modules/artist/api/artist'
 import { discoverAudioUrl } from '../src/modules/artist/api/discover-song'
 import { readInviteStatus } from '../src/modules/beta-access/api'
 import { editorialPreviewTrack } from '../src/modules/home/model/editorial-tracks'
+import { tracks } from '../src/modules/home/model/tracks'
 import { loadEditorialPage } from '../src/shared/http/editorial'
 import { usePlayer } from '../src/shared/player/store'
 
@@ -62,6 +64,26 @@ it('converts an uploaded editorial song into a playable track with the supplied 
   const timed = editorialPreviewTrack({ ...upload, lyrics: '[00:03.50]第二句\n[00:01.20]第一句' }, [])
   expect(timed.lyricLines?.[0]).toEqual({ start: 1.2, end: 3.5, text: '第一句' })
   expect(timed.lyricLines?.[1]?.text).toBe('第二句')
+})
+
+it('hides sample and editorial play counts when opening a Discover playlist', async () => {
+  const sample = tracks[0]!
+  const upload = { ...sample, id: 'editorial-upload', editorialUpload: true, editorialCounts: { plays: 42, likes: 7 } }
+  const wrapper = mount(PlaylistDetails, {
+    props: { playlist: { id: 'test', title: '测试歌单', subtitle: '', cover: sample.cover, tracks: [sample, upload] }, hidePlays: true },
+    global: { plugins: [createPinia()], stubs: { RouterLink: true } },
+  })
+  try {
+    const rows = document.querySelectorAll('.playlist-dialog .hot-song-meta')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]?.textContent).not.toContain('播放量')
+    expect(rows[1]?.textContent).toBe('点赞 7')
+    await wrapper.setProps({ hidePlays: false })
+    expect(rows[0]?.textContent).toContain('播放量')
+    expect(rows[1]?.textContent).toBe('42 次播放 · 点赞 7')
+  } finally {
+    wrapper.unmount()
+  }
 })
 
 it('renders a formally published home playlist for a visitor without an invite', async () => {

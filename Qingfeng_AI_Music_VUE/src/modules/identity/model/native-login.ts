@@ -18,6 +18,7 @@ export function nativeLoginError(code?: string, status?: number): string {
   if (code === 'LOGIN_ACCOUNT_CONFLICT') return '该账号已有登录记录，请使用原有方式登录。'
   if (code === 'LOGIN_ACCOUNT_REVIEW') return '暂时无法确认账号归属，请使用原登录方式或联系支持。'
   if (code === 'LOGIN_REGION_UNAVAILABLE') return '该地区短信暂未开通。'
+  if (code === 'LOGIN_DIRECTORY_BUSY' && status === 429) return '登录请求较多，请稍后重试。'
   if (code === 'LOGIN_RATE_LIMITED' || status === 429) return '操作过于频繁，请稍后重试。'
   if (code === 'INVALID_LOGIN_INPUT') return '请检查邮箱、手机号及填写的信息。'
   if (code === 'LOGIN_UNAVAILABLE' || status === 503) return '当前登录方式暂不可用，请稍后重试。'

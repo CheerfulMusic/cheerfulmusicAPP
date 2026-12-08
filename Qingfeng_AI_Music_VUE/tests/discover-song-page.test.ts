@@ -55,14 +55,13 @@ afterEach(() => {
 describe('Discover song detail', () => {
   const url = 'https://cheerfulmusic.com/discover/songs/' + song.id + '/' + song.version
 
-  it.each([202, 0])('shows the public play count %i without other song metadata', async plays => {
+  it.each([202, 0])('hides the public play count %i without leaving empty song metadata', async plays => {
     const response = detail(false)
     mocks.detail.mockResolvedValue({
       ...response, durationSeconds: null, release: { ...response.release, genre: undefined, plays },
     })
     const view = await open()
-    expect(view.get('.song-detail-meta dt').text()).toBe('播放量')
-    expect(view.get('.song-detail-meta dd').text()).toBe(String(plays))
+    expect(view.find('.song-detail-meta').exists()).toBe(false)
   })
 
   it('keeps the published song description visible while a replacement is under review', async () => {
@@ -81,9 +80,11 @@ describe('Discover song detail', () => {
     expect(view.get('.song-detail-about').text()).not.toContain('待审核的歌曲简介')
   })
 
-  it('omits the play count when the detail response has no count', async () => {
+  it('shows genre and duration even when the detail response includes a play count', async () => {
+    const response = detail()
+    mocks.detail.mockResolvedValue({ ...response, release: { ...response.release, plays: 202 } })
     const view = await open()
-    expect(view.get('.song-detail-meta').text()).not.toContain('播放量')
+    expect(view.findAll('.song-detail-meta dt').map(label => label.text())).toEqual(['曲风', '时长'])
   })
 
   it.each(['zh-CN', 'en'] as const)('shares the published song from the desktop dialog in %s', async language => {

@@ -22,7 +22,8 @@ final class RedisCloudDirectoryBudget {
         local old=redis.call('HMGET',KEYS[1],'time','tokens')
         local last=tonumber(old[1]) or now
         local tokens=math.min(cap,(tonumber(old[2]) or cap)+rate*math.max(0,now-last))
-        if tokens<1000 then return math.ceil((1000-tokens)/rate) end
+        local minimum=1000+tonumber(ARGV[3])*1000
+        if tokens<minimum then return math.ceil((minimum-tokens)/rate) end
         redis.call('HSET',KEYS[1],'time',math.max(now,last),'tokens',tokens-1000)
         redis.call('PEXPIRE',KEYS[1],math.ceil(cap/rate)+1000)
         return 0
@@ -49,7 +50,7 @@ final class RedisCloudDirectoryBudget {
     private final SharedLoginState cipher;
     private final List<String> bucketAndPause, refreshAndToken;
     private final String pauseKey, refreshKey, tokenKey;
-    private final String rate, capacity;
+    private final String rate, capacity, codeStartReserve;
     private final long maxWaitMillis;
     // Cap request and waiter occupancy even when an upstream dependency is slow.
     private final Semaphore slots=new Semaphore(32);
@@ -62,6 +63,7 @@ final class RedisCloudDirectoryBudget {
         this.cipher=cipher;
         this.rate=Integer.toString(rate);
         this.capacity=Integer.toString(burst);
+        this.codeStartReserve=Integer.toString(burst/3);
         this.maxWaitMillis=maxWaitMillis;
         String prefix="qingfeng:{logto-directory:"+SharedLoginState.fingerprint(tenant)+"}:";
         pauseKey=prefix+"pause";
@@ -77,12 +79,20 @@ final class RedisCloudDirectoryBudget {
     long deadline() { return System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(maxWaitMillis); }
 
     void reserve(long deadline) throws IOException,InterruptedException {
+        reserve(deadline,false);
+    }
+
+    // New codes leave room in the same tenant bucket for users who already have a code.
+    void reserve(long deadline,boolean startingCode) throws IOException,InterruptedException {
         while(true) {
-            Long wait=redis.execute(RESERVE,bucketAndPause,rate,capacity);
-            if(wait!=null&&wait==0)return;
-            if(wait==null||wait<0||!await(deadline,wait))throw unavailable();
+            Long wait=redis.execute(RESERVE,bucketAndPause,rate,capacity,startingCode?codeStartReserve:"0");
+            if(wait==null||wait<0)throw unavailable();
+            if(wait==0)return;
+            if(!await(deadline,wait))throw new CapacityExceeded();
         }
     }
+
+    static final class CapacityExceeded extends IOException {}
 
     record Token(String value,String sealed) {
         @Override public String toString(){return "Cloud Management token";}
