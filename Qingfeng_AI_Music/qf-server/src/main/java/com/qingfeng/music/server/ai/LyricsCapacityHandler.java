@@ -166,7 +166,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         } catch (com.qingfeng.music.lyrics.application.LyricsDispatchSignal signal) {
             switch (signal.reason()) {
                 case STALE -> throw signal;
-                case UNKNOWN -> staged.guarded(job,()->requests.unknown(job.scope(),job.requestKey(),"LYRICS_PROVIDER_NETWORK_ERROR"));
+                case UNKNOWN -> staged.guarded(job,()->requests.unknown(job.scope(),job.requestKey(),signal.errorCode()));
                 case RETRY, REVIEW -> {
                     staged.guarded(job,()->staged.restoreQueued(job));
                     Stage next=stagedStage(job);
@@ -185,7 +185,7 @@ public final class LyricsCapacityHandler implements AiCapacityWorker.Handler {
         return switch (saved.status()) {
             case "SUCCEEDED" -> AiCapacityWorker.Completion.success();
             case "FAILED" -> AiCapacityWorker.Completion.failed(saved.errorCode());
-            default -> AiCapacityWorker.Completion.unknown("LYRICS_SUBMISSION_UNKNOWN");
+            default -> AiCapacityWorker.Completion.unknown(saved.errorCode()==null ? "LYRICS_SUBMISSION_UNKNOWN" : saved.errorCode());
         };
     }
 

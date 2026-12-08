@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-/** Shared admission for contacts already confirmed as new by the account router. */
+/** Shared registration admission and emergency pause for Google account linking. */
 public final class NewRegistrationRollout implements AutoCloseable {
     public static final String KEY = "qingfeng:login:registration:rollout:v1";
     private static final int MAX_ALLOWLIST = 256;
@@ -15,7 +15,7 @@ public final class NewRegistrationRollout implements AutoCloseable {
     private static final Pattern CONTACT_HASH = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern REVISION = Pattern.compile("[0-9a-f]{32}");
     private static final Pattern PERCENT = Pattern.compile("0|[1-9][0-9]{0,2}");
-    private enum Admission { EMAIL, GOOGLE, EXPLICIT_GOOGLE }
+    private enum Admission { EMAIL, GOOGLE, GOOGLE_LINK }
     private final StringRedisTemplate redis;
     private final Runnable dispose;
 
@@ -61,12 +61,14 @@ public final class NewRegistrationRollout implements AutoCloseable {
         return allowedRevision(locatorHash, Admission.GOOGLE);
     }
 
-    public boolean explicitlyAllows(String locatorHash) {
-        return allowedRevision(locatorHash, Admission.EXPLICIT_GOOGLE) != null;
+    /** Existing-account links use the emergency pause, independently of new-registration cohorts. */
+    boolean googleLinksOpen() {
+        return allowedRevision(null, Admission.GOOGLE_LINK) != null;
     }
 
     private String allowedRevision(String locatorHash, Admission admission) {
-        if (locatorHash == null || !CONTACT_HASH.matcher(locatorHash).matches()) return null;
+        if (admission != Admission.GOOGLE_LINK && (locatorHash == null || !CONTACT_HASH.matcher(locatorHash).matches()))
+            return null;
         try {
             // Always consult the primary through the bounded shared connection so a pause takes effect on both APIs.
             return revisionFor(redis.opsForValue().get(KEY), locatorHash, admission);
@@ -94,13 +96,9 @@ public final class NewRegistrationRollout implements AutoCloseable {
                 if (!CONTACT_HASH.matcher(hash).matches() || !allowlist.add(hash)) return null;
             }
         }
-        if (allowlist.contains(locatorHash)) return fields[3];
+        if (admission == Admission.GOOGLE_LINK || allowlist.contains(locatorHash)) return fields[3];
         long cohort = Long.remainderUnsigned(Long.parseUnsignedLong(locatorHash, 0, 16, 16), 100);
-        int selectedPercent = switch (admission) {
-            case EMAIL -> percent;
-            case GOOGLE -> googlePercent;
-            case EXPLICIT_GOOGLE -> 0;
-        };
+        int selectedPercent = admission == Admission.EMAIL ? percent : googlePercent;
         return cohort < selectedPercent ? fields[3] : null;
     }
 }

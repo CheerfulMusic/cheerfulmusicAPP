@@ -621,10 +621,6 @@ public final class LogtoAccountRouter {
                 next.issuer(),next.subjectHash(),next.canonicalHash(),next.creator(),next.migratedFrom(),hash);
         }
     }
-    boolean explicitlyAllowsGoogleLink(NewRegistrationRollout enrollment,String email) {
-        return enrollment.explicitlyAllows(locatorHash(Locator.of("email",email)));
-    }
-
     private String locatorHash(Locator key) {
         try {
             Mac mac=Mac.getInstance("HmacSHA256");
