@@ -9,6 +9,10 @@ const props = defineProps<{ open: boolean; workId?: string; asset?: AudioAsset; 
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement>(), content = ref<HTMLElement>()
 const selected = ref(''), notice = ref(''), copied = ref(false)
+const emailPreview = ref(false), emailBack = ref<HTMLButtonElement>(), consultationButton = ref<HTMLButtonElement>()
+const recipientField = ref<HTMLInputElement>(), subjectField = ref<HTMLInputElement>(), bodyField = ref<HTMLTextAreaElement>()
+let consultationScroll = 0
+let copyRequest = 0
 const player = usePlayer()
 const plans = [
   { id: 'basic', title: '基础版定制', price: 'US$999', suffix: '', features: ['提供录音棚', '专业修音', 'AI伴奏'] },
@@ -56,35 +60,104 @@ async function closeImage() {
   if (image) gallery.value?.querySelectorAll('button')[images.findIndex(item => item.src === image.src)]?.focus({ preventScroll: true })
 }
 function cancel() {
-  if (preview.value) void closeImage()
+  if (emailPreview.value) void closeEmail()
+  else if (preview.value) void closeImage()
   else emit('close')
 }
 function choose(id: string) { selected.value = id; notice.value = ''; copied.value = false }
 const consultationEmail = 'labelmanager@cheerfulmusic.co.uk'
+const mailSubject = computed(() => (t('专属音乐制作咨询') + (props.title ? ' - ' + props.title : '')).replace(/[\r\n]+/g, ' '))
 const brief = computed(() => {
   const plan = chosen.value
   if (!plan) return ''
-  return [t('专属音乐制作咨询'), ...(props.title ? [`${t('歌曲名称')} ${props.title}`] : []), `${t('制作方案')} ${t(plan.title)}`, `${t('参考预算')} ${plan.price}${t(plan.suffix)}`, `${t('制作内容')} ${plan.features.map(feature => t(feature)).join(' / ')}`, '', t('希望进一步沟通演唱录音 编曲 混音及制作安排')].join('\n')
+  return [t('专属音乐制作咨询'), ...(props.title ? [`${t('歌曲名称')} ${props.title}`] : []), `${t('制作方案')} ${t(plan.title)}`, `${t('参考预算')} ${plan.price}${t(plan.suffix)}`, `${t('制作内容')} ${plan.features.map(feature => t(feature)).join(' / ')}`, '', t('希望进一步沟通演唱录音 编曲 混音及制作安排')].join('\n').replace(/\r\n|\r/g, '\n')
 })
-const mailto = computed(() => `mailto:${consultationEmail}?subject=${encodeURIComponent(t('专属音乐制作咨询') + (props.title ? ' - ' + props.title : ''))}&body=${encodeURIComponent(brief.value)}`)
+// Clipboard promises cannot be cancelled; discard results after their context changes.
+watch([() => props.open, selected, preview, emailPreview, mailSubject, brief], () => { copyRequest++ }, { flush: 'sync' })
+// RFC 6068 requires CRLF in mailto bodies; keep the preview and clipboard as plain text.
+const mailto = computed(() => `mailto:${consultationEmail}?subject=${encodeURIComponent(mailSubject.value)}&body=${encodeURIComponent(brief.value.replace(/\r\n|\r|\n/g, '\r\n'))}`)
+async function showEmail() {
+  if (!chosen.value) return
+  consultationScroll = content.value?.scrollTop ?? 0
+  emailPreview.value = true
+  notice.value = ''
+  await nextTick()
+  if (content.value) content.value.scrollTop = 0
+  emailBack.value?.focus({ preventScroll: true })
+}
+async function closeEmail() {
+  emailPreview.value = false
+  notice.value = ''
+  await nextTick()
+  if (content.value) content.value.scrollTop = consultationScroll
+  consultationButton.value?.focus({ preventScroll: true })
+}
+async function copyMailPart(part: 'recipient' | 'subject' | 'body') {
+  const request = ++copyRequest
+  const value = part === 'recipient' ? consultationEmail : part === 'subject' ? mailSubject.value : brief.value
+  try {
+    await navigator.clipboard.writeText(value)
+    if (request !== copyRequest) return
+    notice.value = part === 'recipient' ? '邮箱地址已复制' : part === 'subject' ? '邮件主题已复制' : '邮件正文已复制'
+  } catch {
+    if (request !== copyRequest) return
+    selectForCopy(part === 'recipient' ? recipientField.value : part === 'subject' ? subjectField.value : bodyField.value)
+  }
+}
+function selectForCopy(field?: HTMLInputElement | HTMLTextAreaElement) {
+  notice.value = '无法自动复制，已选中文字，请长按或按 Ctrl/Cmd+C 手动复制。'
+  field?.focus()
+  field?.select()
+}
 async function copyBrief() {
   if (!chosen.value) return
-  try { await navigator.clipboard.writeText(brief.value); copied.value = true; notice.value = '定制需求已复制 可发送邮件与制作团队沟通' }
-  catch { copied.value = false; notice.value = '暂时无法复制 请保留当前选择后重试' }
+  const request = ++copyRequest
+  try {
+    await navigator.clipboard.writeText(brief.value)
+    if (request !== copyRequest) return
+    copied.value = true
+    notice.value = '定制需求已复制 可发送邮件与制作团队沟通'
+  } catch {
+    if (request !== copyRequest) return
+    copied.value = false
+    const opening = showEmail()
+    const fallbackRequest = copyRequest
+    await opening
+    if (fallbackRequest === copyRequest) selectForCopy(bodyField.value)
+  }
 }
 watch(() => props.open, async value => {
   await nextTick()
-  if (value) { preview.value = undefined; notice.value = ''; if (!dialog.value?.open) dialog.value?.showModal(); if (content.value) content.value.scrollTop = 0 }
+  if (value) { preview.value = undefined; emailPreview.value = false; notice.value = ''; if (!dialog.value?.open) dialog.value?.showModal(); if (content.value) content.value.scrollTop = 0 }
   else dialog.value?.close()
 }, { immediate: true })
-onBeforeUnmount(() => dialog.value?.close())
+onBeforeUnmount(() => { copyRequest++; dialog.value?.close() })
 </script>
 
 <template>
   <dialog ref="dialog" class="premium-studio-dialog" aria-labelledby="premium-studio-title" @cancel.prevent="cancel" @close="open && emit('close')">
     <button class="premium-close" type="button" :aria-label="t('关闭定制音乐制作')" @click="emit('close')">×</button>
     <div ref="content" class="premium-scroll">
-      <template v-if="preview">
+      <section v-if="emailPreview" class="premium-email">
+        <button ref="emailBack" class="premium-back" type="button" @click="closeEmail">← {{ t('返回制作方案') }}</button>
+        <h2 id="premium-studio-title">{{ t('确认咨询内容') }}</h2>
+        <p class="premium-description">{{ t('核对下方内容后打开邮箱，由你确认发送。') }}</p>
+        <div class="premium-email-field">
+          <div><label for="premium-email-recipient">{{ t('咨询邮箱') }}</label><button type="button" @click="copyMailPart('recipient')">{{ t('复制邮箱地址') }}</button></div>
+          <input id="premium-email-recipient" ref="recipientField" readonly :value="consultationEmail" spellcheck="false">
+        </div>
+        <div class="premium-email-field">
+          <div><label for="premium-email-subject">{{ t('邮件主题') }}</label><button type="button" @click="copyMailPart('subject')">{{ t('复制主题') }}</button></div>
+          <input id="premium-email-subject" ref="subjectField" readonly :value="mailSubject">
+        </div>
+        <div class="premium-email-field">
+          <div><label for="premium-email-body">{{ t('邮件正文') }}</label><button type="button" @click="copyMailPart('body')">{{ t('复制正文') }}</button></div>
+          <textarea id="premium-email-body" ref="bodyField" readonly :value="brief" rows="9" />
+        </div>
+        <p class="premium-email-help">{{ t('如果 QQ 或其他邮箱出现乱码、内容缺失或无法打开，请新建邮件，分别复制上方邮箱地址、主题和正文。') }}</p>
+        <a class="premium-primary premium-email-open" :href="mailto">{{ t('打开邮箱') }} <span aria-hidden="true">↗</span></a>
+      </section>
+      <template v-else-if="preview">
         <button ref="previewBack" class="premium-back" type="button" @click="closeImage">← {{ t('返回专属音乐制作') }}</button>
         <h2 id="premium-studio-title">{{ t(preview.title) }}</h2>
         <img class="premium-full-image" :src="preview.src" :alt="t(preview.title)">
@@ -144,13 +217,13 @@ onBeforeUnmount(() => dialog.value?.close())
           </label>
         </fieldset>
         <p class="premium-price-note">{{ t('价格为美元参考预算 最终按制作人 录音棚 制作团队及发行需求单独报价 选择方案不会扣款') }}</p>
-        <div class="premium-contact"><span>{{ t('制作咨询') }} <a :href="'mailto:' + consultationEmail">{{ consultationEmail }}</a></span><button type="button" :disabled="!chosen" @click="copyBrief">{{ copied ? t('再次复制需求') : t('复制定制需求') }}</button><small>{{ t('预约按钮将打开邮件草稿 由你确认发送') }}</small></div>
-        <div v-if="notice" class="premium-notice" role="status">{{ t(notice) }}</div>
+        <div class="premium-contact"><span>{{ t('制作咨询') }} <span class="premium-contact-address">{{ consultationEmail }}</span></span><button type="button" :disabled="!chosen" @click="copyBrief">{{ copied ? t('再次复制需求') : t('复制定制需求') }}</button><small>{{ t('预约前可预览咨询内容，也可以复制到常用邮箱发送。') }}</small></div>
       </template>
+      <div v-if="notice" class="premium-notice" role="status">{{ t(notice) }}</div>
     </div>
-    <footer v-if="!preview" class="premium-summary">
+    <footer v-if="!preview && !emailPreview" class="premium-summary">
       <div><span>{{ chosen ? t('已选制作方案') : t('请选择一个制作方案') }}</span><strong v-if="chosen">{{ t(chosen.title) }} <span>{{ chosen.price }}{{ t(chosen.suffix) }}</span></strong><small v-else>{{ t('先了解方案 再决定如何制作') }}</small></div>
-      <a v-if="chosen" class="premium-primary" :href="mailto">{{ t('邮件预约咨询') }} <span aria-hidden="true">↗</span></a><button v-else class="premium-primary" type="button" disabled>{{ t('邮件预约咨询') }} <span aria-hidden="true">↗</span></button>
+      <button ref="consultationButton" class="premium-primary" type="button" :disabled="!chosen" @click="showEmail">{{ t('邮件预约咨询') }} <span aria-hidden="true">↗</span></button>
     </footer>
   </dialog>
 </template>
@@ -195,7 +268,17 @@ onBeforeUnmount(() => dialog.value?.close())
 .premium-plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;border:0;padding:0;margin:0}.premium-plans legend{font-size:19px;font-weight:650;color:#fff;padding:0 0 12px}
 .premium-plan{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:16px;padding:22px 18px;border:1px solid #50454e;border-radius:18px;background:#211c23;cursor:pointer}.premium-plan.selected{background:#382322;border-color:#ff7968;box-shadow:inset 0 0 0 1px #ff7968}.premium-plan:focus-within{outline:2px solid #ffb3a6;outline-offset:3px}.premium-plan input{position:absolute;top:22px;right:16px;width:16px;height:16px;margin:0;accent-color:#f93822}.premium-plan-name{font-size:15px;padding-right:20px;color:#f1e9ee}.premium-price{display:block;font-size:29px;line-height:1.2;font-weight:700;letter-spacing:-1px;color:#fff;white-space:nowrap}.premium-price small{font-size:14px;margin-left:4px;font-weight:500}.premium-plan-description{font-size:13px;line-height:1.8;color:#c0b4bf}.premium-features{display:flex;flex-direction:column;gap:10px;margin-top:auto;font-size:12px;color:#cdbfca}.premium-features>span::before{content:'✓';margin-right:8px;color:#ff9f8e}
 .premium-price-note{font-size:12px;line-height:1.8;color:#b5a3b0;margin:16px 0 28px}.premium-gallery-heading{display:flex;justify-content:space-between;gap:16px;align-items:baseline}.premium-gallery-heading h3{font-size:19px;font-weight:600;color:#fff;margin:0 0 16px}.premium-gallery-heading>span{font-size:11px;color:#a99aa6}.premium-gallery{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px}.premium-gallery button{position:relative;text-align:left;overflow:hidden;border:1px solid #41343e;border-radius:18px;background:#211b22;color:#fff;padding:0}.premium-gallery img{display:block;width:100%;aspect-ratio:2.5;object-fit:cover}.premium-gallery button>span{display:block;padding:18px 40px 18px 18px}.premium-gallery strong{font-size:18px;font-weight:600;display:block;margin-bottom:8px}.premium-gallery small{font-size:12px;line-height:1.7;color:#b9aab6;display:block}.premium-gallery i{position:absolute;bottom:22px;right:18px;font-style:normal;color:#ff9f8e}
-.premium-contact{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;margin-top:24px;font-size:13px;color:#c8b6c3}.premium-contact a{color:#ffb4a4;overflow-wrap:anywhere}.premium-contact button{background:transparent;color:#ffd0c4;border:1px solid #71544f;border-radius:22px;padding:8px 14px}.premium-contact button:disabled{opacity:.45}.premium-contact small{display:block;width:100%;font-size:12px;color:#ac9ba8}
+.premium-contact{display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px;margin-top:24px;font-size:13px;color:#c8b6c3}.premium-contact-address{color:#ffb4a4;overflow-wrap:anywhere}.premium-contact button{background:transparent;color:#ffd0c4;border:1px solid #71544f;border-radius:22px;padding:8px 14px}.premium-contact button:disabled{opacity:.45}.premium-contact small{display:block;width:100%;font-size:12px;color:#ac9ba8}
+.premium-email { max-width:680px; margin:0 auto; }
+.premium-email-field { margin-top:20px; }
+.premium-email-field > div { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.premium-email-field label { color:#c8b6c3; font-size:13px; }
+.premium-email-field button { min-height:40px; padding:6px 12px; border:1px solid #71544f; border-radius:20px; background:transparent; color:#ffd0c4; font-size:13px; }
+.premium-email-field input,.premium-email-field textarea { display:block; box-sizing:border-box; width:100%; min-width:0; border:1px solid #50454e; border-radius:12px; background:#211c23; color:#faf8f6; font:inherit; font-size:14px; line-height:1.7; padding:12px 14px; }
+.premium-email-field textarea { resize:vertical; min-height:180px; }
+.premium-email-help { color:#c7bac5; font-size:13px; line-height:1.8; margin:20px 0; }
+.premium-email-open { width:fit-content; min-width:180px; margin-left:auto; }
+.premium-email-field :focus-visible,.premium-contact button:focus-visible { outline:2px solid #ffb3a6; outline-offset:3px; }
 .premium-summary{flex-shrink:0;position:sticky;bottom:0;display:flex;justify-content:space-between;align-items:center;gap:20px;margin:0;padding:20px 34px;background:#211c23;border-top:1px solid #493a44;max-width:none;width:100%}.premium-summary>div{min-width:0}.premium-summary>div>span{display:block;font-size:12px;color:#bcaab8;margin-bottom:6px}.premium-summary strong{font-size:15px;color:#fff;line-height:1.6}.premium-summary strong span{color:#ffad9d;white-space:nowrap}.premium-summary small{font-size:12px;color:#d5c4d0}.premium-summary .premium-primary{text-decoration:none;flex-shrink:0}.premium-notice{padding:16px 0 0;font-size:13px;line-height:1.8;color:#ffb7a8}.premium-full-image{display:block;max-width:100%;max-height:65dvh;margin:20px auto;object-fit:contain;border-radius:12px}.premium-image-note{text-align:center;color:#bdaebb;font-size:12px}
 @media (max-width: 640px) {
   .premium-studio-dialog { width:calc(100% - 20px); max-height:calc(100dvh - 20px); border-radius:22px; }
