@@ -2988,6 +2988,8 @@ export const english: Record<string, string> = {
   "这首歌暂时无法试听。": "This song is unavailable for playback.",
   "歌名最多 100 个字符。": "Song titles are limited to 100 characters.",
   "请先填写歌名。": "Enter a song title first.",
+  '发布到广场后无法更改歌名。': 'The song title cannot be changed after publishing to Discover.',
+  '歌名或版本已变化，请刷新后重试。': 'The song title or version has changed. Refresh and try again.',
   "修改歌名": "Rename song",
   "保存名称": "Save name",
   "歌名已更新。": "Song title updated.",

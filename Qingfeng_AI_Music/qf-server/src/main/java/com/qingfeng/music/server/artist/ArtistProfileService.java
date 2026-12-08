@@ -459,6 +459,7 @@ public class ArtistProfileService {
             return song;
         }
         media.get(creator, work, song.assetId()).requireFinalized();
+        db.update("UPDATE media_asset SET discover_title_locked=TRUE WHERE id=? AND work_id=?", song.assetId(), work);
         db.update("UPDATE artist_song_release SET discover_published_at=? WHERE id=?",
                 Timestamp.from(Instant.now()), song.id());
         summitStorage.updatePublication(work, manual ? song.assetId() : null);

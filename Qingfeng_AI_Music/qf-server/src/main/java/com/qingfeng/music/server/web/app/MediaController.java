@@ -40,6 +40,13 @@ public class MediaController {
   return publications.finalizePrivately(creator.id(),work,asset,request.version(),request.workVersion(),request.title());
  }
  public record DeletedVersion(boolean deleted,String assetId){}
+ public record RenameRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=100) String expectedTitle,
+     @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=100) String title){}
+ @PutMapping("/{asset}/title")
+ public MediaApi.Asset rename(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,
+     @PathVariable String asset,@jakarta.validation.Valid @RequestBody RenameRequest request){
+  return publications.rename(creator.id(),work,asset,request.expectedTitle(),request.title());
+ }
  @DeleteMapping("/{asset}") public DeletedVersion delete(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work,@PathVariable String asset){media.deleteVersion(creator.id(),work,asset);return new DeletedVersion(true,asset);}
  @GetMapping("/selection") public MediaApi.Selection selection(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable String work){return media.selection(creator.id(),work);}
  public record SelectionRequest(@jakarta.validation.constraints.NotBlank String assetId,@jakarta.validation.constraints.PositiveOrZero long version){}
