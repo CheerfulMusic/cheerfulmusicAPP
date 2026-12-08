@@ -68,6 +68,52 @@ const cancellablePayPal={...reopenedCatalog,provider:'paypal',status:'cancel_req
   canResumeCheckout:true,canCancelPurchase:true,merchantActivation:true,paymentMethod:'paypal',cancellationReason:'PAYPAL_APPROVAL_PENDING'}
 async function settleReturn() {for(let i=0;i<7;i++)await settle()}
 
+it.each(['closed','paid'] as const)('guides a replacement membership purchase when the old order is %s', async outcome => {
+  const paid = {...reopenedCatalog, plan:'standard', status:'active', paidUntil:'2027-01-03T00:00:00Z'}
+  request.mockResolvedValueOnce(cancellablePayPal)
+    .mockResolvedValueOnce({cancelled:outcome==='closed', membership:outcome==='closed'?reopenedCatalog:paid})
+  const root=document.createElement('div'), app=createApp(MonthlyMembership)
+  app.mount(root); await settleReturn()
+  root.querySelector<HTMLButtonElement>('[data-testid="change-membership-plan"]')!.click()
+  await settle()
+  const guidance=document.querySelector<HTMLElement>('[data-testid="payment-guidance"]')!
+  expect(guidance.tagName).toBe('SECTION')
+  expect(guidance.textContent).toContain('原订单')
+  const choose = (label: string) => [...guidance.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith(label))!.click()
+  choose('进阶'); await settle()
+  choose('银行卡'); await settle()
+  guidance.querySelector<HTMLButtonElement>('[data-testid="replace-membership-order"]')!.click()
+  await settleReturn()
+  expect(request.mock.calls).toEqual([['app/stripe/membership'],
+    [`app/paypal/membership/checkout/${cancelledPayPalId}/cancel`, 'POST', undefined, 30000]])
+  if (outcome==='closed') {
+    const checkout=root.querySelector<HTMLDialogElement>('.payment-dialog')
+    expect(checkout?.open).toBe(true)
+    expect(checkout?.textContent).toContain('进阶')
+    expect(checkout?.querySelector<HTMLInputElement>('input[value="card"]')?.checked).toBe(true)
+    expect(document.querySelector('[data-testid="payment-guidance"]')).toBeNull()
+  } else {
+    expect(guidance.textContent).toContain('原订单已付款')
+    expect(root.querySelector('.payment-dialog')).toBeNull()
+  }
+  app.unmount()
+})
+
+it('explains a lower plan selection while the highest tier is already active', async () => {
+  request.mockResolvedValueOnce({...reopenedCatalog, plan:'premium', status:'active', canStop:true, paidUntil:'2027-01-03T00:00:00Z'})
+  const root=document.createElement('div'), app=createApp(MonthlyMembership)
+  app.mount(root); await settleReturn()
+  root.querySelector<HTMLButtonElement>('[data-testid="view-other-membership-plans"]')!.click()
+  await settle()
+  const guidance=document.querySelector<HTMLElement>('[data-testid="payment-guidance"]')!
+  ;[...guidance.querySelectorAll('button')].find(button => button.textContent?.trim().startsWith('基础'))!.click()
+  await settle()
+  expect(guidance.textContent).toContain('已付周期结束后可以重新选择套餐')
+  expect(guidance.textContent).toContain('管理续费')
+  expect(request.mock.calls).toEqual([['app/stripe/membership']])
+  app.unmount()
+})
+
 it.each(['zh-CN','en'] as const)('cancels a stuck PayPal purchase and restores all tiers and payment choices (%s)',async lang=>{
   setLocale(lang)
   request.mockResolvedValueOnce(cancellablePayPal).mockResolvedValueOnce({cancelled:true,membership:reopenedCatalog})

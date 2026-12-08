@@ -2,9 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { currentCreatorId, requestJson } from '../../../shared/http/api-client'
-import { trustedCheckoutUrl } from '../model/order-history'
+import { trustedCheckoutUrl, type Order } from '../model/order-history'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
+import PaymentGuidanceDialog from '../components/PaymentGuidanceDialog.vue'
 
 interface Plan { code: string; priceMinor: number; credits: number }
 type PaymentMethod = 'card' | 'apple_pay' | 'paypal' | 'wechat_pay'
@@ -16,6 +17,7 @@ interface Membership {
   paymentMethods?: MethodOption[]; paymentMethod?: PaymentMethod
   provider?: 'stripe' | 'paypal' | 'wechat'
   wechatCanRenew?: boolean; wechatNextPeriod?: string; wechatPendingOrderId?: string
+  wechatPendingQuote?: { cnyMinor: number }
   annualPaymentMethods?: MethodOption[]
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; pendingCheckoutId?: string
   needsReview?: boolean
@@ -110,6 +112,40 @@ const visiblePlans = computed(() => ((annual.value ? info.value?.annualPlans : i
 const checkoutPlanCode = ref<string>()
 const checkoutPlan = computed(() => visiblePlans.value.find(plan => plan.code === checkoutPlanCode.value))
 const paymentDialog = ref<HTMLDialogElement>()
+const guidance = ref<InstanceType<typeof PaymentGuidanceDialog>>()
+const guidanceView = ref<'replace' | 'plans' | 'status' | 'renewal'>('status')
+const requestedPlan = ref<Plan>()
+const requestedMethod = ref<PaymentMethod>()
+const guidanceMessage = ref('')
+const monthPlans = computed(() => info.value?.plans ?? [])
+const otherPlans = computed(() => {
+  const current = info.value?.plan ?? info.value?.gift?.plan
+  const plans = isAnnualPlan(current ?? '') ? info.value?.annualPlans : monthPlans.value
+  return (plans ?? []).filter(plan => plan.code !== current)
+})
+const replacementPlans = computed(() => [...monthPlans.value,
+  ...(info.value?.annualAvailable ? info.value.annualPlans ?? [] : [])])
+const replacementMethods = computed(() => {
+  if (!requestedPlan.value) return []
+  const methods = isAnnualPlan(requestedPlan.value.code) ? info.value?.annualPaymentMethods : info.value?.paymentMethods
+  return methods?.filter(method => method.enabled) ?? []
+})
+const hasPending = computed(() => !!(info.value?.pendingCheckoutId || info.value?.wechatPendingOrderId))
+const wechatOrderStatus = ref<Pick<Order, 'orderId' | 'status'>>()
+const wechatPayable = computed(() => wechatOrderStatus.value?.orderId === info.value?.wechatPendingOrderId
+  && wechatOrderStatus.value?.status === 'PENDING')
+const canResumeOriginal = computed(() => info.value?.wechatPendingOrderId ? wechatPayable.value : (
+  info.value?.provider === 'paypal'
+    ? info.value.canResumeCheckout || info.value.canConfirmPurchase
+    : info.value?.status === 'open'))
+const canReplace = computed(() => info.value?.wechatPendingOrderId ? wechatPayable.value : (
+  info.value?.provider === 'paypal'
+    ? !!info.value.canCancelPurchase || ['open', 'cancel_requested'].includes(info.value.status ?? '')
+    : info.value?.status === 'open' || info.value?.status === 'cancel_requested'))
+const memberUntil = computed(() => {
+  const date = info.value?.paidUntil ?? info.value?.nextPurchaseAt
+  return date ? new Date(date).toLocaleDateString(en.value ? 'en-US' : 'zh-CN') : ''
+})
 watch([canSubscribe, checkoutPlan], ([available, plan]) => {
   if (!available || !plan) {
     paymentDialog.value?.close()
@@ -129,6 +165,85 @@ function tierCode(code: string) {
 function planName(code: string) {
   const tier = label(tierCode(code), labels)
   return isAnnualPlan(code) ? tier + (en.value ? ' Annual' : '年付') : tier
+}
+function showGuidance(view: typeof guidanceView.value) {
+  const currentSelection = view==='replace' ? checkoutPlan.value : undefined
+  paymentDialog.value?.close()
+  guidanceView.value = view
+  guidanceMessage.value = ''
+  requestedPlan.value = currentSelection && replacementPlans.value.some(plan => plan.code===currentSelection.code)
+    ? currentSelection : undefined
+  requestedMethod.value = undefined
+  guidance.value?.open()
+  if (view==='replace' && info.value?.wechatPendingOrderId) void readWeChatOrder()
+}
+async function readWeChatOrder() {
+  const id = info.value?.wechatPendingOrderId
+  if (!id) return
+  wechatOrderStatus.value = undefined
+  try {
+    const result = await requestJson<Pick<Order, 'orderId' | 'status'>>(`app/stripe/orders/${encodeURIComponent(id)}`)
+    if (result.orderId===id && info.value?.wechatPendingOrderId===id) wechatOrderStatus.value = result
+  } catch { /* Keep the check action available when status cannot be confirmed. */ }
+}
+async function openReplacementPayment(plan: Plan) {
+  billing.value = isAnnualPlan(plan.code) ? 'year' : 'month'
+  await nextTick()
+  if (requestedMethod.value && methodOptions.value.some(method => method.id === requestedMethod.value && method.enabled))
+    paymentMethod.value = requestedMethod.value
+  await guidance.value?.close()
+  await choosePayment(plan)
+}
+async function resumeOriginal() {
+  if (!canResumeOriginal.value || busy.value) return
+  guidance.value?.close()
+  if (info.value?.wechatPendingOrderId) { await wechatOrder('resume'); return }
+  const original = visiblePlans.value.find(plan => plan.code === info.value?.plan)
+  if (original) await choosePayment(original)
+}
+async function replaceWith(plan: Plan) {
+  if (busy.value || !canReplace.value) return
+  requestedPlan.value = plan
+  guidanceMessage.value = ''
+  const closed = info.value?.wechatPendingOrderId ? await wechatOrder('cancel') : await cancelCheckout()
+  if (closed && canSubscribe.value && !hasPending.value) {
+    await openReplacementPayment(plan)
+  } else if (info.value?.paidUntil) {
+    guidanceView.value = 'status'
+    guidanceMessage.value = en.value ? 'Payment was confirmed. Your membership is shown below.' : '原订单已付款，会员权益已生效。'
+  } else {
+    guidanceMessage.value = en.value ? 'Still checking the original order. Check its status before buying again.' : '仍在核对原订单，请确认结果后再购买。'
+  }
+}
+async function recheckMembership() {
+  if (info.value?.provider === 'paypal' && info.value.pendingCheckoutId) await checkPayPalCheckout()
+  else await refresh()
+  if (info.value?.wechatPendingOrderId) await readWeChatOrder()
+  if (!statusConfirmed.value || error.value) {
+    guidanceMessage.value = en.value ? 'We could not confirm the order. Please try again.' : '暂时无法确认订单状态，请重试。'
+  } else if (info.value?.paidUntil) {
+    guidanceView.value = 'status'
+    guidanceMessage.value = en.value ? 'Your membership is active.' : '会员权益已生效。'
+  } else if (!hasPending.value && canSubscribe.value) {
+    const plan = requestedPlan.value
+    if (plan) await openReplacementPayment(plan)
+    else guidance.value?.close()
+  } else if (wechatPayable.value || canResumeOriginal.value || canReplace.value) {
+    guidanceMessage.value = ''
+  } else {
+    guidanceMessage.value = en.value ? 'Your order is still being checked.' : '原订单仍在核对中，请勿重复付款。'
+  }
+}
+async function inspectPlan(plan: Plan) {
+  const upgrade = info.value?.upgrade
+  const offer = upgrade?.pendingOffer?.plan === plan.code ? upgrade.pendingOffer : upgrade?.offers.find(option => option.plan === plan.code)
+  if (offer && !upgrade?.needsReview && !upgrade?.cancelling && !upgrade?.legacyPending) {
+    guidance.value?.close()
+    await openUpgrade(offer)
+    return
+  }
+  requestedPlan.value = plan
+  guidanceView.value = 'status'
 }
 function updateMembership(updated: Membership) {
   const previousEnd = info.value?.paidUntil
@@ -248,9 +363,11 @@ async function subscribe(plan: string) {
     window.location.assign(url)
   } catch {
     await refresh()
-    if (statusConfirmed.value && info.value?.wechatPendingOrderId) return
+    if (statusConfirmed.value && info.value?.wechatPendingOrderId) { showGuidance('replace'); return }
     const pricing = isAnnualPlan(plan) ? info.value?.annualPricing : info.value?.pricing
     error.value = !info.value?.nextPurchaseAt && !(selectedMethod!=='paypal' && pricing?.ready===false)
+    if (hasPending.value || statusConfirmed.value && info.value?.paidUntil || error.value)
+      showGuidance(hasPending.value ? 'replace' : 'status')
   }
   finally { busy.value = false }
 }
@@ -259,7 +376,7 @@ async function choosePayment(plan: Plan) {
   error.value = false
   checkoutPlanCode.value = plan.code
   await nextTick()
-  paymentDialog.value?.showModal()
+  if (paymentDialog.value && !paymentDialog.value.open) paymentDialog.value.showModal()
 }
 function closePaymentDialog() {
   if (!busy.value) paymentDialog.value?.close()
@@ -303,6 +420,7 @@ async function cancelCheckout(checkoutId?: string) {
       : result.membership.paidUntil || ['active','processing'].includes(result.membership.status ?? '')
         ? (en.value ? 'Payment or an active subscription was found. Paid benefits were retained; this did not cancel renewal.' : '检测到付款或已生效订阅，已保留原有权益；本次没有关闭自动续费。')
         : (en.value ? 'The result needs verification. Refresh or contact support with the original order ID.' : '结果仍需核对，请刷新或携原订单号联系客服。')
+    return result.cancelled
   } catch { await refresh(); error.value = true }
   finally { busy.value = false }
 }
@@ -334,6 +452,13 @@ async function stopRenewal() {
   catch { error.value = true }
   finally { busy.value = false }
 }
+async function stopRenewalFromGuidance() {
+  await stopRenewal()
+  if (!error.value && (info.value?.cancelAtEnd || !info.value?.canStop)) {
+    guidanceMessage.value = en.value ? 'Automatic renewal is off.' : '已关闭自动续费。'
+    guidanceView.value = 'status'
+  }
+}
 async function wechatOrder(action: 'resume' | 'cancel') {
   const owner = currentCreatorId(), orderId = info.value?.wechatPendingOrderId
   if(busy.value || !owner || !orderId) return
@@ -341,12 +466,15 @@ async function wechatOrder(action: 'resume' | 'cancel') {
   try {
     const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(`app/stripe/orders/${encodeURIComponent(orderId)}/${action}`,'POST',undefined,30000)
     if (owner !== currentCreatorId() || result.orderId !== orderId) throw new Error('Payment order changed')
-    if(action==='resume' && (result.wechatQrData || result.wechatH5Url)) { await wechatDialog.value?.showPayment(result); return }
-    if(action==='resume' && result.checkoutUrl) window.location.assign(trustedCheckoutUrl(result.checkoutUrl,'stripe'))
+    const payable = result.status === 'PENDING' || !result.status
+    if(action==='resume' && payable && (result.wechatQrData || result.wechatH5Url)) { await wechatDialog.value?.showPayment(result); return }
+    if(action==='resume' && payable && result.checkoutUrl) window.location.assign(trustedCheckoutUrl(result.checkoutUrl,'stripe'))
     else {
       await refresh()
-      if (action === 'cancel' && result.status === 'CANCELLED' && statusConfirmed.value && !info.value?.wechatPendingOrderId)
+      if (action === 'cancel' && result.status === 'CANCELLED' && statusConfirmed.value && !info.value?.wechatPendingOrderId) {
         cancelled.value = true
+        return true
+      }
     }
   } catch { await refresh(); error.value=true }
   finally { busy.value=false }
@@ -367,6 +495,7 @@ async function loadPage() {
       error.value = !info.value?.paidUntil && info.value?.cancelledPayPalCheckoutId !== returnedId
     }
     finally { busy.value = false }
+    if (!info.value?.paidUntil && (hasPending.value || error.value)) showGuidance(hasPending.value ? 'replace' : 'status')
     return
   }
   const saved = savedPayPalCheckout()
@@ -375,6 +504,7 @@ async function loadPage() {
   if (id) {
     await cancelCheckout(id)
     if (!error.value) cleanPayPalReturn()
+    if (returnedId===id && info.value?.pendingCheckoutId===id && !info.value.paidUntil) showGuidance('replace')
   } else if (saved && saved !== info.value?.pendingCheckoutId) forgetPayPalCheckout(saved)
 }
 function returnedFromCache(event: PageTransitionEvent) { if (event.persisted && !busy.value) void loadPage() }
@@ -388,6 +518,56 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
     <p v-if="info?.paypalRefundPending" role="status" data-testid="paypal-refund-pending">{{ en ? 'A payment was received for a cancelled PayPal purchase. Its refund is being processed; no membership or credits were granted. Check My orders for updates.' : '已取消的 PayPal 订单收到后续付款，正在处理原路退款，未发放会员或积分。可在订单管理中查看进度。' }}</p>
     <p v-if="info?.paypalRefundReview" role="status" data-testid="paypal-refund-review">{{ en ? 'A refund for a cancelled PayPal purchase needs review. Please contact support with its bill ID.' : '已取消 PayPal 订单的退款需要核对，请携账单号联系客服处理。' }}</p>
     <WeChatQuoteDialog ref="wechatDialog" @refresh="refresh" />
+    <PaymentGuidanceDialog ref="guidance" :busy="busy || loading" :close-label="en ? 'Back' : '返回'"
+      :title="guidanceView === 'replace' ? (en ? 'Resolve your previous membership order' : '请先处理原会员订单')
+        : guidanceView === 'plans' ? (en ? 'Choose a membership plan' : '查看其他会员套餐')
+        : guidanceView === 'renewal' ? (en ? 'Manage automatic renewal' : '管理自动续费')
+        : (en ? 'Membership status' : '会员状态')">
+      <p v-if="guidanceMessage" role="status">{{ guidanceMessage }}</p>
+      <template v-if="guidanceView === 'replace'">
+        <p v-if="hasPending">
+          {{ en ? 'Original order' : '原订单' }} · {{ info?.plan ? planName(info.plan) + ' · ' : '' }}{{ methodLabels[info?.wechatPendingOrderId ? 'wechat_pay' : info?.paymentMethod ?? 'card'][en ? 1 : 0] }} · {{ info?.wechatPendingOrderId ?? info?.pendingCheckoutId }}
+          <template v-if="info?.wechatPendingOrderId && info.wechatPendingQuote"> · ¥{{ (info.wechatPendingQuote.cnyMinor / 100).toFixed(2) }}</template>
+        </p>
+        <p v-if="canReplace">{{ en ? 'Close the original order first to change the plan or payment method.' : '更换套餐或支付方式前，需要先关闭原订单。' }}</p>
+        <p v-else>{{ en ? 'The original order needs to be checked before you can select another plan.' : '原订单仍待核对，确认结果后才可重新选择。' }}</p>
+        <template v-if="canReplace && !guidanceMessage">
+          <button v-for="plan in replacementPlans" :key="plan.code" type="button" :disabled="busy"
+            :aria-pressed="requestedPlan?.code === plan.code" @click="requestedPlan = plan; requestedMethod = undefined">
+            {{ planName(plan.code) }} · ${{ (plan.priceMinor / 100).toFixed(2) }}
+          </button>
+          <p v-if="replacementMethods.length">{{ en ? 'Payment method for the new order' : '新订单的支付方式' }}</p>
+          <button v-for="method in replacementMethods" :key="method.id" type="button" :disabled="busy"
+            :aria-pressed="requestedMethod === method.id" @click="requestedMethod = method.id">{{ methodLabels[method.id][en ? 1 : 0] }}</button>
+          <button v-if="requestedPlan" type="button" class="primary" :disabled="busy" data-testid="replace-membership-order" @click="replaceWith(requestedPlan)">
+            {{ en ? 'Close original order and continue with ' + planName(requestedPlan.code) : '关闭原单，继续购买' + planName(requestedPlan.code) }}
+          </button>
+        </template>
+        <button v-if="canResumeOriginal && !guidanceMessage" type="button" :disabled="busy" @click="resumeOriginal">{{ en ? 'Continue original payment' : '继续原订单付款' }}</button>
+        <button type="button" :disabled="busy" @click="recheckMembership">{{ en ? 'Check order status' : '核对订单状态' }}</button>
+      </template>
+      <template v-else-if="guidanceView === 'plans'">
+        <p>{{ en ? 'Your current plan' : '当前套餐' }} · {{ planName(info?.plan ?? info?.gift?.plan ?? '') }}<template v-if="memberUntil"> · {{ en ? 'Valid through' : '有效期至' }} {{ memberUntil }}</template></p>
+        <button v-for="plan in otherPlans" :key="plan.code" type="button" :disabled="busy" @click="inspectPlan(plan)">{{ planName(plan.code) }} · ${{ (plan.priceMinor / 100).toFixed(2) }}</button>
+      </template>
+      <template v-else-if="guidanceView === 'renewal'">
+        <p>{{ en ? 'Turning off renewal keeps your paid benefits until ' + memberUntil + '.' : '关闭自动续费后，当前已付权益仍可使用至 ' + memberUntil + '。' }}</p>
+        <p v-if="error" role="alert">{{ en ? 'Could not confirm the change. Refresh to check.' : '暂时无法确认续费设置，请刷新核对。' }}</p>
+        <button v-if="info?.canStop && !info.cancelAtEnd" type="button" class="primary" :disabled="busy" @click="stopRenewalFromGuidance">
+          {{ en ? 'Turn off automatic renewal' : '关闭自动续费' }}
+        </button>
+      </template>
+      <template v-else>
+        <p v-if="requestedPlan">{{ en ? 'Selected plan' : '你选择了' }} · {{ planName(requestedPlan.code) }}</p>
+        <p v-if="info?.paidUntil && memberUntil" role="status">
+          {{ en ? 'Your ' + planName(info?.plan ?? info?.gift?.plan ?? '') + ' membership is active through ' + memberUntil + '. You can choose a different plan after your paid period ends.' : '你的' + planName(info?.plan ?? info?.gift?.plan ?? '') + '会员有效至 ' + memberUntil + '，已付周期结束后可以重新选择套餐。' }}
+        </p>
+        <p v-else-if="memberUntil" role="status">{{ en ? 'You can select a new plan from ' + memberUntil + '.' : '可从 ' + memberUntil + ' 起重新选择套餐。' }}</p>
+        <p v-else-if="!guidanceMessage">{{ en ? 'We could not confirm the payment. Check its status before trying again.' : '暂时无法确认付款状态，请先核对再试。' }}</p>
+        <button v-if="memberUntil && info?.canStop && !info.cancelAtEnd" type="button" class="primary" :disabled="busy" @click="guidanceView = 'renewal'">{{ en ? 'Manage renewal' : '管理续费' }}</button>
+        <button v-if="!memberUntil" type="button" :disabled="busy" @click="recheckMembership">{{ en ? 'Check status' : '核对状态' }}</button>
+      </template>
+    </PaymentGuidanceDialog>
     <p v-if="loading" class="membership-loading" role="status">{{ en ? 'Loading membership plans…' : '正在读取会员方案…' }}</p>
     <div v-if="info?.plan || info?.paidUntil" class="membership-current">
       <div>
@@ -414,6 +594,7 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       <div class="membership-actions">
         <button type="button" :disabled="busy" @click="wechatOrder('resume')">{{ en ? 'Continue WeChat payment' : '继续微信付款' }}</button>
         <button type="button" :disabled="busy" @click="wechatOrder('cancel')">{{ en ? 'Cancel unpaid order' : '取消微信待付订单' }}</button>
+        <button type="button" :disabled="busy" @click="showGuidance('replace')">{{ en ? 'Change plan or payment method' : '更换套餐或支付方式' }}</button>
       </div>
     </div>
     <p v-if="info?.needsReview || info?.upgrade?.needsReview" role="status">{{ en ? 'This payment needs a manual check. Existing paid benefits remain available. Please contact support; do not pay again.' : '该笔付款需要人工核对，已验款的当期权益仍可使用。请联系客服核对，请勿重复付款。' }}</p>
@@ -484,6 +665,7 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
         </div>
       </fieldset>
       <p v-if="methodLocked" class="subscription-method-note">{{ unapprovedPayPal ? (en ? 'This resumes the original PayPal order without creating another subscription. Its approval link has not been revoked; other methods remain reserved to prevent duplicate charges.' : '将继续原 PayPal 订单，不会新建订阅。原授权链接尚未撤销，为避免重复扣费，暂不更换其他付款方式。') : (en ? 'Continue the original order with its saved payment method. Cancel this unpaid order to choose another method.' : '待付订单沿用原付款方式；如需更换，请先取消该笔待付订单。') }}</p>
+      <button v-if="methodLocked" type="button" class="membership-guidance-action" :disabled="busy" @click="showGuidance('replace')">{{ en ? 'Change plan or payment method' : '更换套餐或支付方式' }}</button>
       <p v-else-if="paymentMethod === 'apple_pay'" class="subscription-method-note">{{ en ? 'Apple Pay appears at checkout on eligible devices with a supported wallet. Card payment is also available there.' : '收银台会在设备及钱包支持时显示 Apple Pay，也可使用银行卡付款。' }}</p>
       <p v-if="error" role="alert">{{ en ? 'Payment status could not be confirmed. Close and refresh before trying again.' : '暂时无法确认付款状态，请关闭弹窗并刷新核对后继续。' }}</p>
       <div class="payment-total"><span>{{ paymentMethod==='wechat_pay' ? (en ? 'Catalog price in USD' : '商品美元价格') : (en ? 'Due today' : '本次支付') }}</span><strong>${{ (checkoutPlan.priceMinor / 100).toFixed(2) }}</strong></div>
@@ -532,7 +714,11 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
     <p v-if="!loading && !error && !canSubscribe && !info?.status && !info?.paidUntil && !info?.gift && !info?.wechatPendingOrderId" class="membership-unavailable">{{ en ? 'Subscriptions are currently unavailable. You can refresh to check again.' : '会员订阅暂未开放，可以刷新查看最新状态。' }} <button type="button" :disabled="busy" @click="refresh">{{ en ? 'Refresh status' : '刷新订阅状态' }}</button></p>
     <p v-if="!loading && !annual && info?.pricing?.ready===false && info.provider!=='paypal' && !methodLocked" role="status" data-testid="pricing-unavailable">{{ en ? 'Card and Apple Pay subscriptions are temporarily unavailable. Choose another available payment method or refresh later.' : '银行卡及 Apple Pay 订阅暂未开放，请选择其他已开放的付款方式，或稍后刷新。' }}</p>
     <p v-if="error" role="alert">{{ en ? 'Subscription status could not be confirmed. Refresh to check.' : '暂时无法确认订阅状态，请刷新核对。' }}</p>
-    <div v-if="returning || info?.status || info?.gift || error" class="membership-actions">
+    <div v-if="returning || info?.status || info?.paidUntil || info?.gift || error" class="membership-actions">
+      <button v-if="info?.pendingCheckoutId && !info.paidUntil" type="button" :disabled="busy" data-testid="change-membership-plan" @click="showGuidance('replace')">{{ en ? 'Change plan or payment method' : '更换套餐或支付方式' }}</button>
+      <button v-if="!hasPending && !info?.paidUntil && ['processing','incomplete','review_required'].includes(info?.status ?? '')"
+        type="button" :disabled="busy" @click="showGuidance('status')">{{ en ? 'Check payment progress' : '查看付款核对进度' }}</button>
+      <button v-if="info?.paidUntil && otherPlans.length" type="button" :disabled="busy" data-testid="view-other-membership-plans" @click="showGuidance('plans')">{{ en ? 'View other plans' : '查看其他套餐' }}</button>
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" data-testid="cancel-membership-purchase" @click="cancelCheckout()">{{ info?.canCancelPurchase ? (en ? 'Cancel this purchase' : '取消本次购买') : info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>
       <button v-if="info?.provider !== 'paypal' && ['past_due','unpaid','incomplete'].includes(info?.status ?? '')" :disabled="busy" @click="completePayment">{{ en ? 'Review unpaid invoice' : '查看待付账单' }}</button>
       <p v-if="info?.provider === 'paypal' && info?.status === 'past_due'">{{ en ? 'Check the subscription and payment method in your PayPal account, then refresh here.' : '请在 PayPal 账号中核对订阅及付款方式，然后刷新本站状态。' }}</p>
@@ -563,6 +749,8 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
 .payment-dialog-heading h2 { margin: 0; font-size: 25px; font-weight: 750; line-height: 1.35; }
 .membership .payment-dialog-close { display: grid; place-items: center; flex: none; width: 34px; height: 34px; min-height: 34px; padding: 5px; border: 0; border-radius: 50%; }
 .payment-dialog-close svg { width: 24px; height: 24px; }
+.membership-guidance-action { background: #fff5ef; border: 1px solid #efcfbf; border-radius: 10px; color: #813b2e; cursor: pointer; font: inherit; min-height: 44px; padding: 8px 14px; }
+.membership-guidance-action:disabled { opacity: .55; cursor: wait; }
 .payment-plan-summary { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px 14px; padding: 20px; margin-bottom: 22px; border-radius: 14px; background: #fff0ec; }
 .payment-plan-summary > strong { font-size: 21px; }
 .payment-plan-price { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 5px; }
