@@ -74,6 +74,54 @@ class MusicRoutingReleaseTest(unittest.TestCase):
         self.assertFalse(r.worker_attempted);self.assertIn(('A','resume_intake'),e);self.assertNotIn(('B','rollback_worker'),e)
         self.assertFalse(w.retained)
 
+    def prepared_harness(self,fail=None):
+        r,e,w=self.harness(fail)
+        r.prepared_binding=Mock();r.check_prepared=Mock()
+        return r,e,w
+
+    def test_resume_reuses_prepared_artifacts_and_reholds_with_fresh_drain(self):
+        r,e,w=self.prepared_harness();r.intake_closed_at=0
+        self.assertTrue(r.publish('b'*40))
+        r.mutex.window.assert_not_called();r.upload.assert_not_called()
+        r.mutex.release.assert_called_once_with(r.repo,'b'*40)
+        r.prepared_binding.assert_called_once_with('b'*40);r.check_prepared.assert_called_once()
+        self.assertFalse(any(action in ('init','prepare','prepare_worker') for node,action in (item for item in e if len(item)==2 and item[0] in ('A','B'))))
+        self.assertLess(e.index(('B','hold_intake')),e.index(('A','drain_watermark')))
+        self.assertGreater(r.intake_closed_at,0)
+
+    def test_resume_unknown_never_releases_existing_owner(self):
+        def fail(n,a):
+            if a=='worker':raise operator.transport.UncertainOperation('unconfirmed')
+        r,e,w=self.prepared_harness(fail)
+        with self.assertRaises(operator.transport.UncertainOperation):r.publish('b'*40)
+        r.mutex.release.assert_not_called();self.assertNotIn(('A','resume_intake'),e)
+
+    def test_resume_known_failure_recovers_before_releasing_existing_owner(self):
+        def fail(n,a):
+            if a=='worker':raise RuntimeError('known failure')
+        r,e,w=self.prepared_harness(fail)
+        self.assertFalse(r.publish('b'*40))
+        self.assertLess(e.index(('B','rollback_worker')),e.index(('A','resume_intake')))
+        r.mutex.release.assert_called_once_with(r.repo,'b'*40)
+
+    def test_prepared_binding_pins_original_plan_and_only_allows_transport_operator_revision(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            old=Path(folder)/'original.json';old.write_text(json.dumps(dict(commit='c'*40,operatorCommit='d'*40,jar={'sha256':'e'*64})))
+            r=object.__new__(operator.Release);r.path=Path(folder)/'revised.json'
+            r.plan=dict(json.loads(old.read_text()),operatorCommit='f'*40,nodeTransport='cloud-assistant',
+                cloudNodeTransport={'path':'helper','sha256':'a'*64},
+                resumePrepared={'owner':'b'*40,'plan':{'path':str(old),'sha256':operator.transport.digest(old)}})
+            r.prepared_binding('b'*40)
+            with self.assertRaises(RuntimeError):r.prepared_binding('a'*40)
+            r.plan['commit']='a'*40
+            with self.assertRaisesRegex(RuntimeError,'Prepared candidate'):r.prepared_binding('b'*40)
+
+    def test_resume_baseline_or_lock_failure_prevents_any_mutation(self):
+        r,e,w=self.prepared_harness();r.check_prepared.side_effect=RuntimeError('baseline changed')
+        with self.assertRaises(RuntimeError):r.publish('b'*40)
+        self.assertFalse(e);r.mutex.release.assert_not_called()
+
     @staticmethod
     def migration_fixture(folder,name,newline,changed=False):
         library=io.BytesIO()
