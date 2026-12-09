@@ -65,13 +65,6 @@ describe('same-site sign-in', () => {
     await expect(sendLoginCode('email','singer@example.com','register')).resolves.toEqual({sent:true,resendAfter:60})
     expect(fetch).toHaveBeenLastCalledWith('/api/public/auth/native/code',expect.objectContaining({body:JSON.stringify({channel:'email',identifier:'singer@example.com',purpose:'register'})}))
   })
-  it('includes the interface locale in email code requests', async () => {
-    const fetch = mockServer({ sent: true, resendAfter: 60 })
-    await sendLoginCode('email', 'singer@example.com', 'register', 'zh-CN')
-    expect(fetch).toHaveBeenLastCalledWith('/api/public/auth/native/code', expect.objectContaining({
-      body: JSON.stringify({ channel: 'email', identifier: 'singer@example.com', purpose: 'register', locale: 'zh-CN' }),
-    }))
-  })
   it('does not accept a redirect or incomplete result as successful local sign-in', async () => {
     mockServer({authorizationUrl:'https://provider.example/login'})
     await expect(signInWithEmail('singer@example.com','password')).rejects.toMatchObject({code:'INVALID_RESPONSE'})

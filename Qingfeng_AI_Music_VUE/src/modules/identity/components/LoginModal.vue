@@ -216,11 +216,10 @@ async function sendCode() {
   if (locked.value || remaining.value || !channelReady.value || !checkIdentifier()) return
   const version = epoch, key = codeKey.value, identifier = normalizedIdentifier.value
   const channel = method.value, purpose = codePurpose.value
-  const codeLocale = locale.value
   const isCurrent = () => currentDialog(version) && dialog.value?.open === true && key === codeKey.value
   sending.value = true; error.value = ''; notice.value = ''
   try {
-    const result = await retryDirectory(() => sendLoginCode(channel, identifier, purpose, codeLocale), isCurrent)
+    const result = await retryDirectory(() => sendLoginCode(channel, identifier, purpose), isCurrent)
     if (purpose === 'google-link' && !isCurrent()) return
     resendAt.value = { ...resendAt.value, [key]: Date.now() + Math.max(1, result.resendAfter) * 1000 }
     now.value = Date.now()

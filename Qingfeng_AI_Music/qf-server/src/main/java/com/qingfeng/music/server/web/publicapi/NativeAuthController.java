@@ -85,7 +85,7 @@ public class NativeAuthController {
     }
     // Deliberately ordinary classes: generated record toString() must never expose submitted passwords or codes.
     public static final class Credentials { public String email,password,code,phone; }
-    public static final class CodeRequest { public String channel,identifier,purpose,locale; }
+    public static final class CodeRequest { public String channel,identifier,purpose; }
     private static final class Failure extends RuntimeException {
         final int status; final String code; long retryAfter=60;
         Failure(int status,String code,String message){super(message);this.status=status;this.code=code;}
@@ -179,9 +179,8 @@ public class NativeAuthController {
                 LogtoNativeClient.Interaction flow;
                 if (proof != null) {
                     flow = routing.beginGoogleLink(proof);
-                } else if ("email".equals(channel) && "Register".equals(event)) {
-                    String emailLocale = "zh-CN".equals(input.locale) ? "zh-CN" : "en";
-                    flow = client.begin(event, emailLocale);
+                } else if ("email".equals(channel)) {
+                    flow = client.beginEmailCode(event);
                 } else {
                     flow = client.begin(event);
                 }

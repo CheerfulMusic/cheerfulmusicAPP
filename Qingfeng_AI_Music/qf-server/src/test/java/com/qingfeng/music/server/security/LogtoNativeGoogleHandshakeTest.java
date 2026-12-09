@@ -69,6 +69,7 @@ class LogtoNativeGoogleHandshakeTest {
         assertEquals("application/x-www-form-urlencoded",authorization.contentType());
         var parameters=form(authorization.body());
         assertEquals(CREDENTIAL,parameters.get("google_one_tap_credential"));
+        assertEquals("en", parameters.get("ui_locales"));
         assertEquals("S256",parameters.get("code_challenge_method"));
         assertNotEquals(parameters.get("state"),parameters.get("nonce"));
         assertTrue(requests.get(2).cookie().contains(BINDING+"="+CREDENTIAL));

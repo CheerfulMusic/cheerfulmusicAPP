@@ -1,6 +1,5 @@
 import { startSignedInPageTracking } from '../../../shared/analytics/track'
 import { ensureCreator, requestJson } from '../../../shared/http/api-client'
-import type { Locale } from '../../../shared/i18n'
 
 export type CodePurpose = 'register' | 'reset' | 'sign-in' | 'google-link'
 export type CodeChannel = 'email' | 'phone'
@@ -29,8 +28,8 @@ async function signIn(path: string, body: unknown): Promise<{ authenticated: tru
   return result
 }
 
-export const sendLoginCode = (channel: CodeChannel, identifier: string, purpose: CodePurpose, locale?: Locale) =>
-  post<{ sent: true; resendAfter: number }>('code', { channel, identifier, purpose, locale: channel === 'email' ? locale : undefined })
+export const sendLoginCode = (channel: CodeChannel, identifier: string, purpose: CodePurpose) =>
+  post<{ sent: true; resendAfter: number }>('code', { channel, identifier, purpose })
 export const signInWithEmail = (email: string, password: string) =>
   signIn('password/sign-in', { email, password })
 export const signInWithEmailCode = (email: string, code: string) =>
