@@ -83,6 +83,19 @@ public interface ExecutionMapper {
     @Select("SELECT provider FROM generation_task WHERE id=#{id} AND lease_token=#{token}")
     String leasedProvider(@Param("id") String id, @Param("token") String token);
 
+    @Select("SELECT provider FROM generation_task WHERE id=#{id} AND lease_token=#{token} AND lease_until>#{now} "
+        + "AND status='SUBMITTING' AND provider_task_id IS NULL FOR UPDATE")
+    String lockFallbackProvider(@Param("id")String id,@Param("token")String token,@Param("now")Instant now);
+
+    @Insert("INSERT INTO generation_attempt(id,task_id,phase,outcome,error_code,started_at,ended_at) "
+        + "VALUES(#{id},#{task},'KIE_REJECTED','COMPLETED',#{provider},#{now},#{now})")
+    void markKieRejected(@Param("id")String id,@Param("task")String task,
+                         @Param("provider")String provider,@Param("now")Instant now);
+
+    @Select("SELECT DISTINCT error_code FROM generation_attempt WHERE task_id=#{id} "
+        + "AND phase='KIE_REJECTED' AND outcome='COMPLETED' AND ended_at IS NOT NULL")
+    List<String> triedKieAccounts(@Param("id")String id);
+
     @Select("SELECT provider FROM generation_worker_lock WHERE provider=#{provider} AND (lease_token IS NULL OR lease_until<=#{now} OR lease_token=#{token}) FOR SHARE")
     String sharedGate(@Param("provider")String provider,@Param("token")String token,@Param("now")Instant now);
     @Select("SELECT MIN(next_attempt_at) FROM generation_task WHERE provider=#{provider} AND status='QUEUED' AND next_attempt_at<=#{now} AND (lease_until IS NULL OR lease_until<=#{now})")
@@ -141,12 +154,18 @@ public interface ExecutionMapper {
     int deferUnaccepted(@Param("id")String id,@Param("token")String token,@Param("code")String code,
                         @Param("now")Instant now,@Param("next")Instant next);
     @Update("""
-        UPDATE generation_task SET provider='ace-music',status='QUEUED',last_error_code=NULL,
+        UPDATE generation_task SET provider='music-unassigned',status='QUEUED',last_error_code=NULL,
           next_attempt_at=#{now},updated_at=#{now},submit_attempts=0,lease_token=NULL,lease_until=NULL
         WHERE id=#{id} AND status='SUBMITTING' AND lease_token=#{token} AND lease_until>#{now}
-          AND provider_task_id IS NULL AND (provider='kie-suno' OR provider LIKE 'kie-suno:%')
+          AND provider_task_id IS NULL AND LENGTH(provider)<=64
+          AND (provider='kie-suno' OR (provider REGEXP '^kie-suno:[a-z][a-z0-9-]{0,23}$' AND provider<>'kie-suno:primary'))
+          AND NOT EXISTS (SELECT 1 FROM generation_audio_reference r WHERE r.task_id=#{id})
+          AND NOT EXISTS (SELECT 1 FROM section_edit e WHERE e.task_id=#{id})
           AND EXISTS (SELECT 1 FROM generation_attempt a WHERE a.id=#{attempt} AND a.task_id=#{id}
-            AND a.phase='SUBMIT' AND a.outcome='NOT_SENT' AND a.error_code='PROVIDER_CONNECT_FAILED')
+            AND a.phase='SUBMIT' AND a.ended_at IS NOT NULL AND a.started_at>=generation_task.updated_at
+            AND ((a.outcome='NOT_SENT' AND a.error_code IN ('PROVIDER_CONNECT_FAILED','PROVIDER_COOLDOWN'))
+              OR (a.outcome='REJECTED' AND a.error_code IN ('PROVIDER_AUTH_FAILED','PROVIDER_BALANCE_LOW',
+                  'PROVIDER_ENDPOINT_UNAVAILABLE','PROVIDER_RATE_LIMITED'))))
         """)
     int fallbackUnaccepted(@Param("id")String id,@Param("token")String token,@Param("attempt")String attempt,@Param("now")Instant now);
     @Update("UPDATE generation_task SET status='RUNNING',provider_task_id=#{external},last_error_code=NULL,updated_at=#{now},next_attempt_at=#{next} WHERE id=#{id} AND status IN ('SUBMITTING','SUBMISSION_UNKNOWN') AND provider_task_id IS NULL")

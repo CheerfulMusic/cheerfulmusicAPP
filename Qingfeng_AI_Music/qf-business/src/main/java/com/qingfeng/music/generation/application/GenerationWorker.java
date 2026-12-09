@@ -169,7 +169,7 @@ public final class GenerationWorker implements AutoCloseable {
             return;
         }
         String attempt=repository.attempt(task.id(),"PREPARE",now());
-        boolean invoking=false;String externalId=null;
+        boolean invoking=false;boolean canReroute=false;String externalId=null;
         try {
             var direction=settings==null?null:settings.frozen(task.workId(),task.id()).orElse(null);
             var request=direction==null||direction.style()==null?new MusicProvider.Request(task.title(),task.lyrics(),task.style(),task.vocalGender()):new MusicProvider.Request(task.title(),task.lyrics(),direction.style(),task.vocalGender(),direction.negativeTags(),true);
@@ -181,6 +181,11 @@ public final class GenerationWorker implements AutoCloseable {
             bound.validate(request);
             var clip=references.frozen(task.id()).orElse(null);
             var referenceUrl=clip==null?null:references.sign(clip);
+            var dispatch=accounts.firstDispatch();
+            canReroute=clip==null && edit.isEmpty() && adjustment==null
+                && MusicAccounts.isSuno(task.provider())
+                && java.util.Objects.equals(MusicAccounts.musicQueue(task.provider()),task.provider())
+                && dispatch!=null && dispatch.aceLimit()>0;
             repository.finishAttempt(attempt,"COMPLETED",null,now());
             if (!repository.startSubmission(task.id(),token,now())) return;
             attempt=repository.attempt(task.id(),"SUBMIT",now());
@@ -194,15 +199,17 @@ public final class GenerationWorker implements AutoCloseable {
             repository.accepted(task.id(),accepted.providerTaskId(),now(),now().plus(pollInterval));
             repository.finishAttempt(attempt,"ACCEPTED",null,now());
         } catch (MusicProvider.Rejected rejected) {
-            finishUnaccepted(task.id(),token,rejected.code(),rejected.retryAfter());
             repository.finishAttempt(attempt,"REJECTED",rejected.code(),now());
+            boolean available=Set.of("PROVIDER_AUTH_FAILED","PROVIDER_BALANCE_LOW",
+                "PROVIDER_ENDPOINT_UNAVAILABLE","PROVIDER_RATE_LIMITED").contains(rejected.code());
+            if (!invoking || !canReroute || !available
+                    || !repository.fallbackUnaccepted(task.id(),token,attempt,now()))
+                finishUnaccepted(task.id(),token,rejected.code(),rejected.retryAfter());
             log(task.id(),"SUBMIT",rejected.code(),rejected);
         } catch (MusicProvider.NotSubmitted notSent) {
             repository.finishAttempt(attempt,"NOT_SENT",notSent.code(),now());
-            var dispatch=accounts.firstDispatch();
-            boolean fallback="PROVIDER_CONNECT_FAILED".equals(notSent.code()) && MusicAccounts.isSuno(task.provider())
-                && dispatch!=null && dispatch.aceLimit()>0
-                && accounts.eligibleForFirstDispatch(accounts.coolingQueues()).contains(MusicAccounts.ACE);
+            boolean fallback=invoking && canReroute
+                && Set.of("PROVIDER_CONNECT_FAILED","PROVIDER_COOLDOWN").contains(notSent.code());
             if(!fallback || !repository.fallbackUnaccepted(task.id(),token,attempt,now()))
                 finishUnaccepted(task.id(),token,notSent.code(),null);
             log(task.id(),"SUBMIT",notSent.code(),notSent);
