@@ -54,11 +54,11 @@ public class AutomaticCoverConfiguration {
     @Bean
     @ConditionalOnProperty(name = "qingfeng.cover.automatic.scheduler-enabled", havingValue = "true", matchIfMissing = true)
     CoverImageProvider automaticCoverProvider(Environment env) {
-        String key = env.getProperty("qingfeng.providers.ark.api-key", env.getProperty("ARK_API_KEY", "")).trim();
+        String key = env.getProperty("qingfeng.providers.byteplus.api-key", env.getProperty("BYTEPLUS_API_KEY", "")).trim();
         if (archiveOnly(env)) return null;
         String model = env.getProperty("qingfeng.cover.automatic.model", ArkCoverImageProvider.MODEL).trim();
-        if (key.isBlank() || model.isBlank()) throw new IllegalStateException("自动封面需要配置方舟 API Key 和模型");
-        return new ArkCoverImageProvider(key, model);
+        if (key.isBlank() || model.isBlank()) throw new IllegalStateException("自动封面需要配置国际 BytePlus API Key 和模型");
+        return new ArkCoverImageProvider(key, model, env.getProperty("qingfeng.providers.byteplus.proxy-url", ""));
     }
 
     @Bean

@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(properties = {
     "qingfeng.cover.automatic.enabled=true", "qingfeng.cover.automatic.scheduler-enabled=false",
-    "qingfeng.providers.ark.api-key=unused-test-key", "qingfeng.media.storage=local",
+    "qingfeng.providers.byteplus.api-key=unused-test-key", "qingfeng.providers.ark.api-key=unused-test-key", "qingfeng.media.storage=local",
     "qingfeng.generation.enabled=true",
     "qingfeng.cover.directory=./target/automatic-cover-test",
     "spring.datasource.url=jdbc:h2:mem:auto-cover;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
@@ -176,7 +176,8 @@ class AutomaticCoverIntegrationTest {
         db.update("UPDATE generation_task SET title='晚风写给你',lyrics='[Verse]\\n晚风经过安静的街头\\n灯光陪着脚步慢慢走\\n[Chorus]\\n把心里的期待唱给自由' WHERE id=?",song.task);
         jobs.enqueue(song.task); // Music is still SAVING when the image request begins.
         String key=System.getenv("ARK_API_KEY");assertNotNull(key);assertFalse(key.isBlank());
-        var actual=new com.qingfeng.music.infrastructure.provider.ArkCoverImageProvider(key,com.qingfeng.music.infrastructure.provider.ArkCoverImageProvider.MODEL);
+        String imageKey=System.getenv("BYTEPLUS_API_KEY");assertNotNull(imageKey);assertFalse(imageKey.isBlank());
+        var actual=new com.qingfeng.music.infrastructure.provider.ArkCoverImageProvider(imageKey,com.qingfeng.music.infrastructure.provider.ArkCoverImageProvider.MODEL);
         var verifier=new com.qingfeng.music.infrastructure.provider.ArkCoverTitleVerifier(key,com.qingfeng.music.infrastructure.provider.ArkCoverTitleVerifier.DEFAULT_MODEL);
         var creates=new AtomicInteger();var repairs=new AtomicInteger();var reads=new AtomicInteger();var checks=new AtomicInteger();
         var approved=new com.qingfeng.music.infrastructure.storage.ProviderAudioUrls();

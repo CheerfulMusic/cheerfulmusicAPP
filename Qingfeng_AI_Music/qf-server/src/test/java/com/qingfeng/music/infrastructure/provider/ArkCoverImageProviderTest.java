@@ -33,8 +33,8 @@ class ArkCoverImageProviderTest {
             assertEquals("https://test.example/image.jpg", provider.generate("雨夜的车站"));
             var json = new ObjectMapper().readTree(payload.get());
             assertEquals("Bearer offline", auth.get());
-            assertEquals("doubao-seedream-5-5-261028", json.path("model").asText());
-            assertEquals("1024x1024", json.path("size").asText());
+            assertEquals("dola-seedream-5-5-261028", json.path("model").asText());
+            assertEquals("2048x2048", json.path("size").asText());
             assertEquals("jpeg", json.path("output_format").asText());
             assertEquals("雨夜的车站", json.path("prompt").asText());
             assertEquals(false, json.path("watermark").booleanValue());
