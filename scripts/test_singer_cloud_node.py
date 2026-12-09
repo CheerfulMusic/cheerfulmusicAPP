@@ -1,5 +1,5 @@
 """Offline Cloud Assistant failure and identity tests; no credentials or network."""
-import base64,hashlib,hmac,importlib.util,io,json,lzma,os,tempfile,unittest,urllib.parse
+import ast,contextlib,base64,hashlib,hmac,importlib.util,io,json,lzma,os,tempfile,unittest,urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
@@ -28,7 +28,7 @@ class SignedRpcTest(unittest.TestCase):
 class CloudNodeTest(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-  self.root=Path(self.tmp.name);self.journals=self.root/'journals'
+  self.root=Path(self.tmp.name).resolve();self.journals=self.root/'journals'
   self.release=SimpleNamespace(owner='a'*40,commit='b'*40,sha='c'*64,path=self.root/'plan.json',nodes={'B':{'instance':'i-reviewed'}},safe=Mock())
   self.receipt=dict(node='B',owner=self.release.owner,commit=self.release.commit,phase='resume_intake')
   self.source="ACTION='resume_intake'\nINTAKE_CLOSED_AT=1\n"
@@ -86,21 +86,56 @@ class CloudNodeTest(unittest.TestCase):
     else:
      with self.assertRaises(Unknown):t.run_node('B',self.source,120)
      self.assertNotEqual(json.loads(next(folder.glob('invoke-*.json')).read_text())['status'],'KNOWN_FAILED')
- def test_plaintext_accepts_payload_that_outer_base64_would_reject(self):
-  source="PAYLOAD="+repr(base64.b64encode(os.urandom(15000)).decode())
-  rpc=Mock(side_effect=[{'InvokeId':'t-reviewed'},self.reply()])
-  self.assertEqual(self.transport(rpc).run_node('B',source,120),self.receipt)
-  command=rpc.call_args_list[0].args[1]['CommandContent']
-  self.assertLessEqual(len(command.encode('utf-8')),24576)
-  self.assertGreater(len(base64.b64encode(command.encode('utf-8'))),24576)
+ def decode_command(self,command):
   compressed=command.split('base64.b85decode(',1)[1].split(')),',1)[0]
-  import ast
-  self.assertEqual(lzma.decompress(base64.b85decode(ast.literal_eval(compressed))).decode(),source)
- def test_oversize_command_never_submits(self):
-  rpc=Mock();t=self.transport(rpc)
-  text="PAYLOAD="+repr(base64.b64encode(os.urandom(40000)).decode())
-  with self.assertRaisesRegex(RuntimeError,'24 KiB'):t.run_node('B',text,120)
-  rpc.assert_not_called()
+  return lzma.decompress(base64.b85decode(ast.literal_eval(compressed))).decode()
+ def staged_rpc(self,original):
+  self.commands=[];self.executed=[]
+  stage=self.root/'owner-stage';stage.mkdir(mode=0o700)
+  self.stage=stage
+  live='/data/qf-release-staging/'+self.release.commit+'/google-link-'+self.release.owner
+  def rpc(action,query):
+   if action=='RunCommand':
+    self.assertLessEqual(len(base64.b64encode(query['CommandContent'].encode())),24576)
+    source=self.decode_command(query['CommandContent']);self.commands.append(source)
+    local=source.replace(repr(live),repr(str(stage)))
+    # Emulate the server's root-owned filesystem in a temporary user directory.
+    self.assertNotIn(live,local)
+    local=local.replace('info.st_uid==0','info.st_uid==os.getuid()').replace('os.geteuid()==0','os.geteuid()==os.geteuid()')
+    output=io.StringIO()
+    with contextlib.redirect_stdout(output):exec(compile(local,'offline-cloud-node','exec'),{})
+    self.executed.append(output.getvalue())
+    return {'InvokeId':'t-'+str(len(self.commands))}
+   return self.reply(output=self.executed[-1])
+  return rpc
+ def test_oversize_stages_parts_then_verifies_and_executes_exact_source(self):
+  original="ACTION='resume_intake'\nPAYLOAD="+repr(base64.b64encode(os.urandom(21000)).decode())+"\nprint("+repr(json.dumps(self.receipt))+")\n"
+  rpc=Mock(side_effect=self.staged_rpc(original));t=self.transport(rpc)
+  self.assertEqual(t.run_node('B',original,120),self.receipt)
+  self.assertGreaterEqual(len(self.commands),3)
+  self.assertTrue(all(source.startswith("ACTION='cloud-stage'") for source in self.commands[:-1]))
+  self.assertIn("ACTION='resume_intake'",self.commands[-1])
+  original_sha=hashlib.sha256(original.encode()).hexdigest()
+  self.assertTrue(all(record['originalSourceSha256']==original_sha for record in self.records()))
+  self.assertTrue(all(record['status']=='RECEIPT_CONFIRMED' for record in self.records()))
+  self.assertEqual(len(list((self.stage/'cloud-packets'/original_sha).glob('part*'))),len(self.commands)-1)
+  self.assertTrue(all('private_dir(STAGE)' in source and 'os.O_NOFOLLOW' in source for source in self.commands))
+  # Reusing each exact part is harmless; modifying any part is detected before execution.
+  callback=rpc.side_effect;stub=self.commands[-1]
+  callback('RunCommand',dict(CommandContent=t.command(self.commands[0])))
+  part=next((self.stage/'cloud-packets'/original_sha).glob('part*'));part.write_bytes(b'tampered')
+  with self.assertRaises(AssertionError):callback('RunCommand',dict(CommandContent=t.command(stub)))
+  part.unlink();part.symlink_to(self.root/'outside')
+  with self.assertRaises(OSError):callback('RunCommand',dict(CommandContent=t.command(stub)))
+ def test_staged_submission_loss_prevents_exec_and_parameter_resubmission(self):
+  original='PAYLOAD='+repr(base64.b64encode(os.urandom(21000)).decode())
+  rpc=Mock(side_effect=RuntimeError('RunCommand HTTP 403 CmdContent.ExceedLimit'));t=self.transport(rpc)
+  with self.assertRaises(Unknown):t.run_node('B',original,120)
+  saved=self.records()[0]
+  self.assertEqual(saved['action'],'cloud-stage');self.assertEqual(saved['submissionErrorType'],'RuntimeError')
+  self.assertEqual(saved['submissionErrorCode'],'CmdContent.ExceedLimit')
+  with self.assertRaises(Unknown):t.run_node('B',original+'\nINTAKE_CLOSED_AT=99',120)
+  self.assertEqual(rpc.call_count,1)
  def test_foreign_journal_cannot_be_polled(self):
   rpc=Mock();t=self.transport(rpc);path=self.journals/'invoke-foreign.json';path.write_text(json.dumps({'owner':'d'*40}))
   with self.assertRaises(RuntimeError):t.poll(path,1)
