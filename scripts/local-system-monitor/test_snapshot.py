@@ -65,4 +65,4 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(signup(a, node("B", 1010, 0, 1))["value"], "75.0%")
         self.assertIsNone(signup(a,node("B", 1030, 100, 0))["value"])
         self.assertIsNone(signup(a,node("B", 1000, 99, 0, False))["value"])
-        self.assertIsNone(signup(node("A",1000,0,0), node("B",1001,0,0))["value"])
+        self.assertEqual(signup(node("A",1000,0,0), node("B",1001,0,0))["value"], "无样本")

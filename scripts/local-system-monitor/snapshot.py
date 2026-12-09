@@ -83,6 +83,18 @@ def authentication(nodes):
             explanation += "；无可配对的业务终态" if key == "signup" else "；缺少登录成功终态观测"
         rows.append(metric(name + "成功率", f"{ok/total:.1%}" if total else None,
                            explanation, at, "warning" if total > ok else "normal"))
+        if key == "signup":
+            covered = ready and all(
+                {"success", "failed"} <= r.keys() and
+                (r["success"] is None and r["failed"] is None or
+                 all(type(r[k]) is int and r[k] >= 0 for k in ("success", "failed")))
+                for r in records)
+            if not covered:
+                rows[-1].update(value=None, level="unknown", detail=reason + "；采样不完整")
+            elif not total:
+                rows[-1].update(value="无样本", detail=reason + "；无样本（0 条注册终态）", level="unknown")
+            rows.append(metric("注册样本数", total if covered else None,
+                               reason + "；成功与失败终态合计", at))
         latencies = []
         if ready:
             for n, r in zip(nodes, records):
@@ -96,6 +108,33 @@ def authentication(nodes):
         rows.append(metric(name, count, reason + "；明确记录的拒绝事件数", at,
                            "warning" if count else "normal"))
     return rows
+
+
+def logto_rate(receipts):
+    source = read_json(receipts / "logto-site-signin.json")
+    start = timestamp(source.get("startUtc"))
+    end = timestamp(source.get("endUtc"))
+    label = "Logto 认证成功率"
+    description = "本站自托管 Logto · SignIn.Submit 登录提交终态"
+    if not source:
+        return metric(label, "未接入", description + "；缺少持续只读审计数据源", None, "unknown")
+    if (not start or not end or source.get("label") != "self-host"
+            or source.get("http") != 200 or source.get("siteApplicationKnown") is not True
+            or source.get("exhaustedOrBoundary") is not True or not isinstance(source.get("events"), list)
+            or not 299 <= (dt.datetime.fromisoformat(end) - dt.datetime.fromisoformat(start)).total_seconds() <= 301):
+        return metric(label, None, description + "；审计窗口不完整", end)
+    ok = total = 0
+    for event in source["events"]:
+        if not isinstance(event, list) or len(event) != 5:
+            return metric(label, None, description + "；审计格式异常", end)
+        scope, key, result, _, count = event
+        if scope == "site" and key == "Interaction.SignIn.Submit":
+            if result not in ("Success", "Error") or type(count) is not int or count < 0:
+                return metric(label, None, description + "；终态无法识别", end)
+            total += count
+            ok += count if result == "Success" else 0
+    return metric(label, f"{ok/total:.1%}" if total else "无样本",
+                  description + f"；{ok}/{total}", end, "warning" if total > ok else "normal")
 
 
 class Snapshot:
@@ -233,7 +272,7 @@ class Snapshot:
             # A live collector clock alone does not establish that replica data is current.
             replica = dict(replica, businessMetrics=None)
         sections = business_rows(replica, channels, self.receipts)
-        sections["flows"] = authentication(nodes) + sections["flows"]
+        sections["flows"] = authentication(nodes) + [logto_rate(self.collector)] + sections["flows"]
         sections["infra"] = self.infrastructure(nodes, edge or {})
         for key, historic in self.history.items():
             sections[key].extend(row for row in historic if row["value"] is not None)
