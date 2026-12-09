@@ -46,6 +46,14 @@
 .discover-hero .discover-event-slide { align-items: flex-end; border-radius: 0; padding: clamp(16px, 3vw, 37px); color:#fff9ef; }
 .discover-hero .discover-event-slide.is-single { border-radius: 6px; }
 .discover-hero .discover-event-slide::after { content: none; }
+.discover-hero .discover-summit-poster { background: #131d35; }
+.discover-hero .discover-summit-poster::after { content: none; }
+.discover-summit-poster .discover-hero-background { object-fit: contain; }
+.discover-hero .discover-summit-poster-mobile { display: none; }
+@media (max-width: 760px) {
+  .discover-hero .discover-summit-banner-desktop { display: none; }
+  .discover-hero .discover-summit-poster-mobile { display: flex; }
+}
 .discover-hero-content { width: 90%; padding: 0 37px; }
 .discover-hero-link { position: absolute; inset: 0; z-index: 0; }
 .discover-hero-link:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }

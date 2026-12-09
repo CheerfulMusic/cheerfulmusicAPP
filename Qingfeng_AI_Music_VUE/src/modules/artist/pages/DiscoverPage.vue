@@ -32,6 +32,7 @@ import {
   type DiscoverArtist, type DiscoverShelves, type DiscoverSong,
 } from '../api/artist'
 import christmasCover from '../../../assets/discover/playlists/christmas.webp'
+import EventBanner from '../../music-events/EventBanner.vue'
 import { newYorkSummit } from '../../music-events/event'
 
 const props = defineProps<{ publicEntry?: boolean }>()
@@ -296,6 +297,7 @@ const heroSlideCount = computed(() => heroSlides.value.length)
 const heroIndex = computed(() => Math.max(0, heroSlides.value.findIndex(slide => slide.id === selectedHeroId.value)))
 const activeHero = computed(() => heroSlides.value[heroIndex.value])
 const isEventSlide = computed(() => activeHero.value?.event)
+const isSummitSlide = computed(() => isEventSlide.value && activeHero.value?.id === 'new-york-summit')
 const hero = computed(() => activeHero.value?.row)
 const heroRows = computed(() => songSlides.value.filter(slide => !slide.event).map(slide => slide.row))
 function displayedHeroArtwork(artwork: HeroArtwork): HeroArtwork {
@@ -308,6 +310,8 @@ function useHeroImageFallback(artwork: HeroArtwork) {
 }
 const heroBackground = computed(() => activeHero.value && displayedHeroArtwork(activeHero.value.artwork))
 const heroTarget = computed(() => activeHero.value?.target)
+const usesSummitArtwork = computed(() => isSummitSlide.value && heroBackground.value?.desktop === newYorkSummit.artwork)
+const hasMobileSummitPoster = computed(() => usesSummitArtwork.value && heroBackground.value?.compact !== newYorkSummit.artwork)
 function heroIndexAt(step: number) {
   return (heroIndex.value + step + heroSlideCount.value) % heroSlideCount.value
 }
@@ -661,7 +665,12 @@ onBeforeUnmount(() => {
               @error="useHeroImageFallback(heroBefore)">
           </picture>
         </div>
-        <div v-if="hero && heroBackground" class="discover-hero-main" :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId }">
+        <EventBanner v-if="usesSummitArtwork" class="discover-hero-main discover-event-slide"
+          :class="{ 'is-single': heroSlideCount === 1, 'discover-summit-banner-desktop': hasMobileSummitPoster }"
+          :event="newYorkSummit" :href="heroTarget ?? null" />
+        <div v-if="hero && heroBackground && (!usesSummitArtwork || hasMobileSummitPoster)" class="discover-hero-main"
+          :class="{ 'is-single': heroSlideCount === 1 && !firstPopularPending, 'has-portrait': hero.track.id === mascotSongId,
+            'discover-summit-poster': isSummitSlide, 'discover-summit-poster-mobile': hasMobileSummitPoster }">
           <picture>
             <source media="(max-width: 760px)" :srcset="heroBackground.compact">
             <img class="discover-hero-background" :src="heroBackground.desktop"
@@ -670,7 +679,7 @@ onBeforeUnmount(() => {
           </picture>
           <a v-if="heroTarget" class="discover-hero-link" :href="heroTarget"
             :aria-label="t('查看推荐：{title}', { title: hero.track.title })"></a>
-          <div class="discover-hero-content">
+          <div v-if="!isSummitSlide" class="discover-hero-content">
             <h2 :class="{ 'is-long-title': heroTitleLength > 10, 'is-very-long-title': heroTitleLength > 32 }" :title="hero.track.title"><RouterLink v-if="hero.song && hero.publishedAt" class="discover-song-title-link" :to="discoverSongHref(hero.song)">{{ hero.track.title }}</RouterLink><template v-else>{{ hero.track.title }}</template></h2>
             <RouterLink v-if="hero.artistId && hero.stageName" class="discover-hero-artist" :to="{ name: 'artist-home', params: { id: hero.artistId } }">{{ hero.stageName }}</RouterLink>
             <span v-else-if="hero.stageName || hero.track.id === walkedFarRow.track.id" class="discover-hero-artist discover-mobile-hero-artist">{{ hero.stageName || t('青风音乐') }}</span>

@@ -1,21 +1,24 @@
 <script setup lang="ts">
+import { RouterLink } from 'vue-router'
 import { t } from '../../shared/i18n'
 import type { MusicEvent } from './event'
 
-defineProps<{ event: MusicEvent; variant?: 'home' }>()
+defineProps<{ event: MusicEvent; variant?: 'home'; href?: string | null }>()
 </script>
 
 <template>
-  <RouterLink class="music-event-banner" :class="{ 'music-event-banner--home': variant === 'home' }" :to="event.path">
+  <component :is="href === undefined ? RouterLink : href === null ? 'div' : 'a'"
+    class="music-event-banner" :class="{ 'music-event-banner--home': variant === 'home' }"
+    v-bind="href === undefined ? { to: event.path } : href === null ? {} : { href }">
     <img :src="event.artwork" :style="{ objectPosition: event.artworkPosition }" alt="" width="1500" height="1000" decoding="async">
     <span class="music-event-banner-copy">
       <span class="music-event-banner-kicker" lang="en">Special event</span>
       <strong lang="en">{{ event.heroTitle.join(' ') }}</strong>
       <span v-if="variant !== 'home'" class="music-event-banner-tagline" lang="en">Everyone Can Be a Creator.</span>
       <span class="music-event-banner-note" lang="en">Your Story. Your Song. Made in New York.</span>
-      <span class="music-event-banner-action">{{ t('立即进入纽约专区') }} <span aria-hidden="true">→</span></span>
+      <span v-if="href !== null" class="music-event-banner-action">{{ t('立即进入纽约专区') }} <span aria-hidden="true">→</span></span>
     </span>
-  </RouterLink>
+  </component>
 </template>
 
 <style scoped>

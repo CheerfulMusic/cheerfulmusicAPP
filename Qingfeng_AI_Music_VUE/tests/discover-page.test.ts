@@ -231,27 +231,58 @@ it('restores a shared browse URL and updates it as filters change', async () => 
 })
 
 describe('Discover editorial layout with real content', () => {
-  it.each([true, false])('renders only the published carousel order and cover, with managed events (publicEntry=%s)', async publicEntry => {
+  it.each([
+    { publicEntry: true, coverImage: 'published-poster', desktopImage: null, mobileImage: null,
+      desktop: '/banner-images/published-poster', mobile: '/banner-images/published-poster' },
+    { publicEntry: false, coverImage: null, desktopImage: 'event-desktop', mobileImage: 'event-mobile',
+      desktop: '/banner-images/event-desktop', mobile: '/banner-images/event-mobile' },
+  ])('uses the published summit poster without adding text (publicEntry=$publicEntry)', async ({ publicEntry, coverImage, desktopImage, mobileImage, desktop, mobile }) => {
     const release = song('managed-song')
     mocks.list.mockResolvedValue(page([release]))
     mocks.editorial.mockResolvedValue({ 'discover.carousel': { enabled: true, version: 5, tracks: [
       { title: '峰会活动', artist: '纽约 AI 峰会', audio: '', cover: '/brand/events/new-york-2026/skyline.webp',
-        ref: { source: 'EVENT', id: 'new-york-summit', version: 0,
-          banner: { jump: 'URL', url: '/newyork', desktopImage: 'event-desktop', mobileImage: 'event-mobile' } } },
+        ref: { source: 'EVENT', id: 'new-york-summit', version: 0, displayTitle: '点击进入', coverImage,
+          banner: { jump: 'URL', url: '/newyork?source=discover', desktopImage, mobileImage } } },
       { title: '后台正式歌名', artist: '歌手', audio: '/managed.mp3', cover: '/published-cover.jpg', artistId: 'artist',
         ref: { source: 'PUBLIC_RELEASE', id: release.song.id, version: 1, artwork: 'slot-0' } },
     ] } })
     const wrapper = await open(publicEntry)
     expect(wrapper.findAll('.discover-hero-dots button').map(button => button.attributes('aria-label')))
-      .toEqual(['查看推荐：峰会活动', '查看推荐：后台正式歌名'])
-    expect(wrapper.get('.discover-hero-background').attributes('src')).toContain('/banner-images/event-desktop')
-    expect(wrapper.get('.discover-hero-main source').attributes('srcset')).toContain('/banner-images/event-mobile')
-    expect(wrapper.get('a.discover-hero-listen').attributes('href')).toBe('/newyork')
-    expect(wrapper.find('button.discover-hero-listen').exists()).toBe(false)
+      .toEqual(['查看推荐：点击进入', '查看推荐：后台正式歌名'])
+    const poster = wrapper.get('.discover-summit-poster')
+    expect(poster.get('img').attributes('src')).toContain(desktop)
+    expect(poster.get('source').attributes('srcset')).toContain(mobile)
+    expect(poster.findAll('a').map(link => link.attributes('href'))).toEqual(['/newyork?source=discover'])
+    expect(poster.text()).toBe('')
     await wrapper.get('.discover-hero-next').trigger('click')
     expect(wrapper.get('.discover-hero-background').attributes('src')).toBe('/published-cover.jpg')
     await wrapper.get('button.discover-hero-listen').trigger('click')
     expect(mocks.queue.mock.lastCall?.[0].map((track: PlayableTrack) => track.id)).toEqual([release.song.id])
+  })
+
+  it.each([
+    { settings: { jump: 'URL', url: '/newyork?source=discover', mobileImage: 'mobile-poster' } },
+    { settings: null },
+  ])('restores the original design when using the default summit artwork (settings=$settings)', async ({ settings }) => {
+    const artwork = '/brand/events/new-york-2026/skyline.webp'
+    mocks.editorial.mockResolvedValue({ 'discover.carousel': { enabled: true, version: 5, tracks: [
+      { title: '峰会活动', artist: '纽约 AI 峰会', audio: '', cover: artwork,
+        ref: { source: 'EVENT', id: 'new-york-summit', version: 0, banner: settings } },
+    ] } })
+    const wrapper = await open(true)
+    const banner = wrapper.get('.discover-event-slide')
+    expect(banner.get('img').attributes('src')).toBe(artwork)
+    expect(banner.text()).toContain('New York AI Summit 2026')
+    expect(banner.text()).toContain('Everyone Can Be a Creator.')
+    expect(banner.attributes('href')).toBe(settings?.url)
+    expect(banner.find('.music-event-banner-action').exists()).toBe(Boolean(settings?.url))
+    if (settings?.mobileImage) {
+      expect(banner.classes()).toContain('discover-summit-banner-desktop')
+      const poster = wrapper.get('.discover-summit-poster-mobile')
+      expect(poster.get('source').attributes('srcset')).toContain('/banner-images/' + settings.mobileImage)
+      expect(poster.get('a').attributes('href')).toBe(settings.url)
+      expect(poster.text()).toBe('')
+    }
   })
 
   it('updates the public banner at both schedule boundaries without reloading the page', async () => {
