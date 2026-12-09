@@ -35,9 +35,9 @@ class AnalyticsSummarySqlTest {
             statement.execute("CREATE TABLE site_event (id VARCHAR(36) PRIMARY KEY, visitor_id VARCHAR(64), session_id VARCHAR(64), "
                     + "event VARCHAR(50), page_path VARCHAR(512), referrer VARCHAR(512), payload TEXT, "
                     + "created_at TIMESTAMP(6), creator_id VARCHAR(36), duration_ms BIGINT, country VARCHAR(64))");
-            statement.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
-            statement.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200))");
-            statement.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
+            statement.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            statement.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            statement.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
             statement.execute("CREATE TABLE music_work (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36), recipient VARCHAR(80), occasion VARCHAR(32), story TEXT, message VARCHAR(500), style VARCHAR(80), title VARCHAR(100), version BIGINT, created_at TIMESTAMP(6), updated_at TIMESTAMP(6))");
             statement.execute("CREATE TABLE payment_order (id VARCHAR(36) PRIMARY KEY, creator_id VARCHAR(36), package_id VARCHAR(80), amount DECIMAL(18,2), currency VARCHAR(3), credits BIGINT, provider_link_id VARCHAR(128), status VARCHAR(24), created_at TIMESTAMP(6))");
             statement.execute("INSERT INTO site_event VALUES ('1','v1','s1','pageview','/','',NULL,CURRENT_TIMESTAMP,'creator-1',5000,'中国')");
@@ -46,7 +46,7 @@ class AnalyticsSummarySqlTest {
             statement.execute("INSERT INTO site_event VALUES ('4','v2','s2','page_leave','/create','',NULL,CURRENT_TIMESTAMP,NULL,12000,'美国')");
             statement.execute("INSERT INTO site_event VALUES ('5','v3','s3','page_leave','/create','',NULL,CURRENT_TIMESTAMP,NULL,20000,'日本')");
             statement.execute("INSERT INTO site_event VALUES ('6','v1','s4','audio_play','/','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
-            statement.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
+            statement.execute("INSERT INTO creator_google_identity(creator_id,email,display_name) VALUES ('creator-1','jiang@example.com','Jiang')");
             statement.execute("INSERT INTO music_work VALUES ('w1','creator-1','r','o','s','m','style','Title',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)");
             statement.execute("INSERT INTO payment_order VALUES ('o1','creator-1','starter-CNY',99.00,'CNY',1000,NULL,'PAID',CURRENT_TIMESTAMP)");
             statement.execute("""
@@ -185,15 +185,15 @@ class AnalyticsSummarySqlTest {
             statement.execute("CREATE TABLE site_event (id VARCHAR(36) PRIMARY KEY, visitor_id VARCHAR(64), session_id VARCHAR(64), "
                     + "event VARCHAR(50), page_path VARCHAR(512), referrer VARCHAR(512), payload TEXT, "
                     + "created_at TIMESTAMP(6), creator_id VARCHAR(36), duration_ms BIGINT, country VARCHAR(64))");
-            statement.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
-            statement.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200))");
-            statement.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
+            statement.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            statement.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            statement.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
             statement.execute("CREATE TABLE music_work (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36), recipient VARCHAR(80), occasion VARCHAR(32), story TEXT, message VARCHAR(500), style VARCHAR(80), title VARCHAR(100), version BIGINT, created_at TIMESTAMP(6), updated_at TIMESTAMP(6))");
             statement.execute("CREATE TABLE payment_order (id VARCHAR(36) PRIMARY KEY, creator_id VARCHAR(36), package_id VARCHAR(80), amount DECIMAL(18,2), currency VARCHAR(3), credits BIGINT, provider_link_id VARCHAR(128), status VARCHAR(24), created_at TIMESTAMP(6))");
             statement.execute("INSERT INTO site_event VALUES ('p1','v1','s1','pageview','/create','',NULL,CURRENT_TIMESTAMP,'creator-1',NULL,NULL)");
             statement.execute("INSERT INTO site_event VALUES ('p2','v1','s1','page_leave','/create','',NULL,CURRENT_TIMESTAMP,'creator-1',10000,NULL)");
             statement.execute("INSERT INTO site_event VALUES ('p3','v1','s1','page_leave','/create','',NULL,CURRENT_TIMESTAMP,'creator-1',-5000,NULL)");
-            statement.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
+            statement.execute("INSERT INTO creator_google_identity(creator_id,email,display_name) VALUES ('creator-1','jiang@example.com','Jiang')");
         }
         var identity = mock(IdentityApi.class);
         when(identity.googleIdentity(anyString())).thenReturn(Optional.of(
@@ -223,14 +223,14 @@ class AnalyticsSummarySqlTest {
             statement.execute("CREATE TABLE site_event (id VARCHAR(36) PRIMARY KEY, visitor_id VARCHAR(64), session_id VARCHAR(64), "
                     + "event VARCHAR(50), page_path VARCHAR(512), referrer VARCHAR(512), payload TEXT, "
                     + "created_at TIMESTAMP(6), creator_id VARCHAR(36), duration_ms BIGINT, country VARCHAR(64))");
-            statement.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
-            statement.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200))");
-            statement.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
+            statement.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            statement.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            statement.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
             statement.execute("CREATE TABLE music_work (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36), recipient VARCHAR(80), occasion VARCHAR(32), story TEXT, message VARCHAR(500), style VARCHAR(80), title VARCHAR(100), version BIGINT, created_at TIMESTAMP(6), updated_at TIMESTAMP(6))");
             statement.execute("CREATE TABLE payment_order (id VARCHAR(36) PRIMARY KEY, creator_id VARCHAR(36), package_id VARCHAR(80), amount DECIMAL(18,2), currency VARCHAR(3), credits BIGINT, provider_link_id VARCHAR(128), status VARCHAR(24), created_at TIMESTAMP(6))");
             statement.execute("INSERT INTO site_event VALUES ('1','v1','s1','pageview','/','',NULL,CURRENT_TIMESTAMP,'creator-1',5000,NULL)");
             statement.execute("INSERT INTO site_event VALUES ('2','v2','s2','pageview','/','',NULL,CURRENT_TIMESTAMP,'',5000,NULL)");
-            statement.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
+            statement.execute("INSERT INTO creator_google_identity(creator_id,email,display_name) VALUES ('creator-1','jiang@example.com','Jiang')");
         }
         var identity = mock(IdentityApi.class);
         when(identity.googleIdentity(anyString())).thenReturn(Optional.of(
@@ -263,9 +263,9 @@ class AnalyticsSummarySqlTest {
             s.execute("CREATE TABLE site_event (id VARCHAR(36) PRIMARY KEY, visitor_id VARCHAR(64), session_id VARCHAR(64), "
                     + "event VARCHAR(50), page_path VARCHAR(512), referrer VARCHAR(512), payload TEXT, "
                     + "created_at TIMESTAMP(6), creator_id VARCHAR(36), duration_ms BIGINT, country VARCHAR(64))");
-            s.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
-            s.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200))");
-            s.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
+            s.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
             s.execute("CREATE TABLE music_work (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36), recipient VARCHAR(80), occasion VARCHAR(32), story TEXT, message VARCHAR(500), style VARCHAR(80), title VARCHAR(100), version BIGINT, created_at TIMESTAMP(6), updated_at TIMESTAMP(6))");
             s.execute("CREATE TABLE payment_order (id VARCHAR(36) PRIMARY KEY, creator_id VARCHAR(36), package_id VARCHAR(80), amount DECIMAL(18,2), currency VARCHAR(3), credits BIGINT, provider_link_id VARCHAR(128), status VARCHAR(24), created_at TIMESTAMP(6))");
             // 两个真实访客
@@ -277,7 +277,7 @@ class AnalyticsSummarySqlTest {
             s.execute("INSERT INTO site_event VALUES ('5','ANONYMIZED','ANONYMIZED','pageview','/','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
             s.execute("INSERT INTO site_event VALUES ('6','ANONYMIZED','ANONYMIZED','page_leave','/','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
             s.execute("INSERT INTO site_event VALUES ('7','ANONYMIZED','ANONYMIZED','pageview','/create','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
-            s.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
+            s.execute("INSERT INTO creator_google_identity(creator_id,email,display_name) VALUES ('creator-1','jiang@example.com','Jiang')");
         }
         var identity = mock(IdentityApi.class);
         when(identity.googleIdentity(anyString())).thenReturn(Optional.of(
@@ -315,14 +315,14 @@ class AnalyticsSummarySqlTest {
             s.execute("CREATE TABLE site_event (id VARCHAR(36) PRIMARY KEY, visitor_id VARCHAR(64), session_id VARCHAR(64), "
                     + "event VARCHAR(50), page_path VARCHAR(512), referrer VARCHAR(512), payload TEXT, "
                     + "created_at TIMESTAMP(6), creator_id VARCHAR(36), duration_ms BIGINT, country VARCHAR(64))");
-            s.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
-            s.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200))");
-            s.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200))");
+            s.execute("CREATE TABLE creator_google_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE creator_oidc_identity (creator_id VARCHAR(36), email VARCHAR(320), phone_masked VARCHAR(40), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
+            s.execute("CREATE TABLE creator_authing_identity (creator_id VARCHAR(36), email VARCHAR(320), display_name VARCHAR(200), created_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP)");
             s.execute("CREATE TABLE music_work (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36), recipient VARCHAR(80), occasion VARCHAR(32), story TEXT, message VARCHAR(500), style VARCHAR(80), title VARCHAR(100), version BIGINT, created_at TIMESTAMP(6), updated_at TIMESTAMP(6))");
             s.execute("CREATE TABLE payment_order (id VARCHAR(36) PRIMARY KEY, creator_id VARCHAR(36), package_id VARCHAR(80), amount DECIMAL(18,2), currency VARCHAR(3), credits BIGINT, provider_link_id VARCHAR(128), status VARCHAR(24), created_at TIMESTAMP(6))");
             s.execute("INSERT INTO site_event VALUES ('1','ANONYMIZED','ANONYMIZED','pageview','/','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
             s.execute("INSERT INTO site_event VALUES ('2','ANONYMIZED','ANONYMIZED','pageview','/','',NULL,CURRENT_TIMESTAMP,NULL,NULL,NULL)");
-            s.execute("INSERT INTO creator_google_identity VALUES ('creator-1','jiang@example.com','Jiang')");
+            s.execute("INSERT INTO creator_google_identity(creator_id,email,display_name) VALUES ('creator-1','jiang@example.com','Jiang')");
         }
         var identity = mock(IdentityApi.class);
         when(identity.googleIdentity(anyString())).thenReturn(Optional.of(

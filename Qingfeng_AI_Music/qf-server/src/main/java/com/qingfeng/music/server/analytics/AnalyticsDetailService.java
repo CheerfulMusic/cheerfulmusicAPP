@@ -89,6 +89,19 @@ public class AnalyticsDetailService {
                 country, Timestamp.from(since));
     }
 
+    public long newRegisteredUsers(Timestamp since) {
+        return db.queryForObject("""
+                SELECT COUNT(*) FROM (
+                    SELECT creator_id FROM (
+                        SELECT creator_id, created_at FROM creator_google_identity
+                        UNION ALL SELECT creator_id, created_at FROM creator_oidc_identity
+                        UNION ALL SELECT creator_id, created_at FROM creator_authing_identity
+                    ) identities
+                    GROUP BY creator_id HAVING MIN(created_at)>=?
+                ) registrations
+                """, Long.class, since);
+    }
+
     public List<Map<String, Object>> recentRegisteredUsers(Timestamp since, Set<String> activeIds) {
         return db.query("""
                 SELECT r.creator_id, %s account_type,

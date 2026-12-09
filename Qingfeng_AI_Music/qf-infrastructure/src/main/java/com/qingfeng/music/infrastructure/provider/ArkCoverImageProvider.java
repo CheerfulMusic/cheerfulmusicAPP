@@ -14,8 +14,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 public final class ArkCoverImageProvider implements CoverImageProvider {
-    public static final String MODEL = "doubao-seedream-5-5-261028";
-    private static final URI ENDPOINT = URI.create("https://ark.cn-beijing.volces.com/api/v3/images/generations");
+    public static final String MODEL = "dola-seedream-5-5-261028";
+    private static final URI ENDPOINT = URI.create("https://ark.ap-southeast.bytepluses.com/api/v3/images/generations");
     private final String key;
     private final String model;
     private final URI endpoint;
@@ -23,8 +23,13 @@ public final class ArkCoverImageProvider implements CoverImageProvider {
     private final ObjectMapper json = new ObjectMapper();
 
     public ArkCoverImageProvider(String key, String model) {
-        this(key, model, ENDPOINT, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8))
-                .followRedirects(HttpClient.Redirect.NEVER).build());
+        this(key, model, "");
+    }
+
+    public ArkCoverImageProvider(String key, String model, String proxyUrl) {
+        this(key, model, ENDPOINT, LyricsHttpTransport.configureProxy(
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).followRedirects(HttpClient.Redirect.NEVER),
+                proxyUrl, "BytePlus").build());
     }
 
     ArkCoverImageProvider(String key, String model, URI endpoint, HttpClient client) {
@@ -46,7 +51,7 @@ public final class ArkCoverImageProvider implements CoverImageProvider {
 
     private String submit(String prompt, String image) throws IOException, InterruptedException {
         LimitedSupplierSpend.unlisted();
-        var body = new LinkedHashMap<String,Object>(Map.of("model", model, "prompt", prompt, "size", "1024x1024",
+        var body = new LinkedHashMap<String,Object>(Map.of("model", model, "prompt", prompt, "size", "2048x2048",
                 "output_format", "jpeg", "response_format", "url", "watermark", image != null));
         if (image != null) body.put("image", image);
         var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofSeconds(90))

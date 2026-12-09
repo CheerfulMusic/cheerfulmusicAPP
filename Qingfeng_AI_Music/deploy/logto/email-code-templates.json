@@ -1,0 +1,40 @@
+{
+  "templates": [
+    {
+      "languageTag": "en",
+      "templateType": "Register",
+      "details": {
+        "subject": "Your Cheerful Music verification code",
+        "content": "Your Cheerful Music verification code is {{code}}. Do not share this code with anyone.",
+        "contentType": "text/plain"
+      }
+    },
+    {
+      "languageTag": "en",
+      "templateType": "SignIn",
+      "details": {
+        "subject": "Your Cheerful Music sign-in code",
+        "content": "Your Cheerful Music verification code is {{code}}. Do not share this code with anyone.",
+        "contentType": "text/plain"
+      }
+    },
+    {
+      "languageTag": "en",
+      "templateType": "ForgotPassword",
+      "details": {
+        "subject": "Your Cheerful Music password reset code",
+        "content": "Your Cheerful Music verification code is {{code}}. Do not share this code with anyone.",
+        "contentType": "text/plain"
+      }
+    },
+    {
+      "languageTag": "en",
+      "templateType": "Generic",
+      "details": {
+        "subject": "Your Cheerful Music verification code",
+        "content": "Your Cheerful Music verification code is {{code}}. Do not share this code with anyone.",
+        "contentType": "text/plain"
+      }
+    }
+  ]
+}

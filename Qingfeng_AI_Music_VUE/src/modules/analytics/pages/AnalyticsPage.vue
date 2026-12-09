@@ -247,13 +247,14 @@ const detailRowsForUser = computed(() => userPages.value[pageUsersKey(days.value
 
       <section class="block" aria-labelledby="sec-kpi">
         <div class="section-title"><h2 id="sec-kpi">{{ t('核心指标') }}</h2></div>
-        <p v-if="!unavailable" class="block-hint">{{ t('访问量、访客和停留时长来自浏览器上报，仅供趋势参考。充值统计来自订单记录。') }}</p>
+        <p v-if="!unavailable" class="block-hint">{{ t('访问量、访客和停留时长来自浏览器上报，仅供趋势参考。新增用户来自注册记录，不受访问统计同意状态影响。充值统计来自订单记录。') }}</p>
         <div v-if="unavailable" class="analytics-unavailable" role="alert">
           <strong>{{ t('数据不可用') }}</strong>
           <span>{{ t('统计查询失败，指标暂时无法计算，请重试。') }}</span>
           <button type="button" class="analytics-retry" @click="load(false)">{{ t('重试') }}</button>
         </div>
         <div v-else class="analytics-kpis">
+          <AnalyticsKpiCard :label="t('新增注册用户')" :value="summary?.newUsers === undefined ? '—' : number(summary.newUsers)" :hint="t('所选周期内首次注册 · 同一账号仅计一次')" icon="users" tint="green" />
           <AnalyticsKpiCard :label="t('访问量 PV')" :value="number(totals?.pageviews)" :hint="t('总访问次数 · 仅页面浏览')" icon="eye" tint="coral" :spark="trend.map(point => point.pageviews)" />
           <AnalyticsKpiCard :label="t('独立访客 UV')" :value="number(totals?.uv)" :hint="t('登录按账号去重 · 游客按浏览器去重')" icon="users" tint="green" :spark="trend.map(point => point.uv)" />
           <AnalyticsKpiCard :label="t('平均访问时长')" :value="durationValue(totals?.avgDurationMs)" :hint="totalSamples ? t('基于 {count} 次有效停留', { count: number(totalSamples) }) : t('还没有有效停留样本')" icon="clock" tint="violet" />

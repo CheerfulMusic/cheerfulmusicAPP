@@ -1,0 +1,13 @@
+.local-monitor-page { background: #f7f8fa; color: #202a35; }
+.monitor-bar { background: #fff; border-bottom: 1px solid #dedfe2; }
+.monitor-bar-inner, .local-monitor-main { width: min(1240px, 100%); margin-inline: auto; padding-inline: clamp(16px, 4vw, 56px); }
+.monitor-bar-inner { min-height: 62px; display: flex; gap: 22px; align-items: center; }
+.monitor-breadcrumb, .monitor-scope { color: #505d67; font-size: 13px; }
+.monitor-breadcrumb span { padding-inline: 6px; color: #969fa7; }
+.monitor-scope { margin-left: auto; }
+.local-monitor-main { padding-block: clamp(22px, 4vw, 44px); }
+.local-monitor-main button { background: white; border: 1px solid #c8d0d6; border-radius: 6px; padding: 7px 14px; color: #283a48; }
+@media (max-width: 560px) {
+  .monitor-bar-inner { gap: 9px; min-height: 52px; }
+  .monitor-breadcrumb { display: none; }
+}

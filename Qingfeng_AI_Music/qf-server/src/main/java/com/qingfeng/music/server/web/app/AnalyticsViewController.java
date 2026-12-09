@@ -229,6 +229,7 @@ public class AnalyticsViewController {
         body.put("days", window);
         var listLimit = fullLists ? "" : " LIMIT 50";
         try {
+            body.put("newUsers", detail.newRegisteredUsers(since));
             body.put("totals", template.query(
                     UV_EVENTS + "SELECT COUNT(*) pv, COUNT(CASE WHEN event='pageview' THEN 1 END) pageviews, "
                             + "COUNT(DISTINCT visitor_key) uv, COUNT(DISTINCT session_id) sessions, "

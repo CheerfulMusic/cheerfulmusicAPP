@@ -123,8 +123,8 @@ qingfeng:
     automatic:
       enabled: false
       scheduler-enabled: true
-      model: doubao-seedream-5-5-261028
-      # Both generation and independent title recognition use the domestic Ark API.
+      model: dola-seedream-5-5-261028
+      # Generation uses international BytePlus. Title recognition uses domestic Ark.
       verifier-model: doubao-seed-2-0-mini-260428
       # 全局每日方舟提交次数，按 UTC 日期计算，包含一次定向修字及提交结果未知的请求。
       daily-limit: 100

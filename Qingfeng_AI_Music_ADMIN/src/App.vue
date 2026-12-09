@@ -20,6 +20,7 @@ import UserEntitlementView from './UserEntitlementView.vue'
 import SessionExpiredDialog from './SessionExpiredDialog.vue'
 import { sessionExpiredEvent, watchSessionActivity } from './session-activity'
 
+const localMonitorAvailable = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname)
 const signInFailed = new URLSearchParams(location.search).get('signIn') === 'failed'
 const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
 const client = shallowRef<OperationsClient>(serverClient())
@@ -186,6 +187,8 @@ onUnmounted(() => {
       <nav aria-label="后台导航">
         <section v-for="group in groups" :key="group.label" v-show="group.label !== '用户权益' || employee.canViewUserEntitlements">
           <p v-if="group.label" class="group-label">{{ group.label }}</p>
+          <a v-if="group.label === '系统' && localMonitorAvailable && employee.canManageStaff && !demo"
+            href="http://127.0.0.1:15177/system-monitor"><span class="nav-icon" aria-hidden="true">▥</span>实时系统监控</a>
           <template v-for="link in group.links" :key="link.key">
             <a v-if="(link.key !== 'payments' || employee.canViewPayments) && (link.key !== 'song-metrics' || canAdjustMetrics)
               && (link.key !== 'summit-rewards' || employee.canRedeemSummitRewards)

@@ -15,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 /** Server-only Experience API adapter. Each browser flow gets an isolated provider cookie jar. */
 public final class LogtoNativeClient {
     private static final String ONE_TAP_CREDENTIAL_COOKIE="_logto_google_one_tap_credential";
+    private static final String EMAIL_LOCALE_QUERY = "&ui_locales=en";
     // Reuse the connection pool and selector threads, never the authentication cookies.
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8))
         .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -101,8 +102,17 @@ public final class LogtoNativeClient {
     }
 
     public Interaction begin(String event) {
+        return begin(event, false);
+    }
+
+    public Interaction beginEmailCode(String event) {
+        return begin(event, true);
+    }
+
+    private Interaction begin(String event, boolean emailCode) {
         var flow=new Interaction(newCookies(), token(), token(), token());
-        follow(flow, URI.create(registration.getProviderDetails().getAuthorizationUri()+"?"+authorizationQuery(flow)), false);
+        String query = authorizationQuery(flow) + (emailCode ? EMAIL_LOCALE_QUERY : "");
+        follow(flow, URI.create(registration.getProviderDetails().getAuthorizationUri()+"?"+query), false);
         api(flow.cookies,"PUT","/api/experience",Map.of("interactionEvent",event));
         return flow;
     }
@@ -120,7 +130,8 @@ public final class LogtoNativeClient {
         URI authorization=URI.create(registration.getProviderDetails().getAuthorizationUri());
         // Logto's external Google One Tap initiation creates the short-lived CSRF binding.
         // Send the verified credential in the form body so it never appears in the request URL.
-        String form=authorizationQuery(flow)+"&google_one_tap_credential="+encode(idToken);
+        // A later email verification can reuse this interaction when linking an account.
+        String form=authorizationQuery(flow)+EMAIL_LOCALE_QUERY+"&google_one_tap_credential="+encode(idToken);
         var request=HttpRequest.newBuilder(authorization).timeout(Duration.ofSeconds(15))
             .header("Content-Type","application/x-www-form-urlencoded")
             .POST(HttpRequest.BodyPublishers.ofString(form)).build();

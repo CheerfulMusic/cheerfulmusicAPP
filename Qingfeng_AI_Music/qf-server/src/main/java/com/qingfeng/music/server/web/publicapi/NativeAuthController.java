@@ -176,7 +176,14 @@ public class NativeAuthController {
             if(routing!=null)rate(request,target,true);
             String event="register".equals(purpose)||routedRegistration?"Register":"reset".equals(purpose)?"ForgotPassword":"SignIn";
             try{
-                var flow=proof==null?client.begin(event):routing.beginGoogleLink(proof);
+                LogtoNativeClient.Interaction flow;
+                if (proof != null) {
+                    flow = routing.beginGoogleLink(proof);
+                } else if ("email".equals(channel)) {
+                    flow = client.beginEmailCode(event);
+                } else {
+                    flow = client.begin(event);
+                }
                 String verification=client.sendCode(flow,channel,target,event);
                 slot.pending=new Pending(creator,CreatorSessionFilter.token(request),channel,target,purpose,verification,flow,route);
                 return ok(Map.of("sent",true,"resendAfter",60));
