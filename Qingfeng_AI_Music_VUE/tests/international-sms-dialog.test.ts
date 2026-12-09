@@ -74,7 +74,7 @@ describe('international SMS sign-in', () => {
     expect(dialog.find('.send-code').attributes('disabled')).toBeUndefined()
     await dialog.find('.send-code').trigger('click')
     await flushPromises()
-    expect(auth.send).toHaveBeenCalledWith('phone', '+8613800123456', 'sign-in')
+    expect(auth.send).toHaveBeenCalledWith('phone', '+8613800123456', 'sign-in', 'en')
   })
 
   it('can verify an already sent code after reopening, without sending another SMS', async () => {
@@ -180,7 +180,7 @@ describe('international SMS sign-in', () => {
     await dialog.find('#login-phone').setValue('07400 123456')
     await dialog.find('.send-code').trigger('click')
     await flushPromises()
-    expect(auth.send).toHaveBeenCalledWith('phone', '+447400123456', 'sign-in')
+    expect(auth.send).toHaveBeenCalledWith('phone', '+447400123456', 'sign-in', 'zh-CN')
 
     await dialog.find('#login-phone').setValue('07911 123456')
     expect(dialog.find('.send-code').attributes('disabled')).toBeDefined()
@@ -201,7 +201,7 @@ describe('international SMS sign-in', () => {
     expect(dialog.find('.send-code').attributes('disabled')).toBeUndefined()
     await dialog.find('.send-code').trigger('click')
     await flushPromises()
-    expect(auth.send).toHaveBeenCalledWith('phone', '+447797123456', 'sign-in')
+    expect(auth.send).toHaveBeenCalledWith('phone', '+447797123456', 'sign-in', 'zh-CN')
   })
 })
 
@@ -221,8 +221,8 @@ describe('directory queue', () => {
     expect(auth.send).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(301)
     expect(auth.send.mock.calls).toEqual([
-      ['phone', '+8613800123456', 'sign-in'],
-      ['phone', '+8613800123456', 'sign-in'],
+      ['phone', '+8613800123456', 'sign-in', 'en'],
+      ['phone', '+8613800123456', 'sign-in', 'en'],
     ])
     expect(dialog.get('#login-feedback').text()).toContain('Code sent.')
   })
@@ -248,6 +248,27 @@ describe('directory queue', () => {
       ['singer@example.com', '  Password 9  ', '654321'],
     ])
     expect(auth.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the registration dialog language each time a code is sent', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    setLocale('en')
+    wrapper = mount(LoginModal)
+    showLoginDialog()
+    await flushPromises()
+    await wrapper.get('.register-option button').trigger('click')
+    await wrapper.get('#login-email').setValue('singer@example.com')
+    await wrapper.get('.send-code').trigger('click')
+    await flushPromises()
+
+    setLocale('zh-CN')
+    await vi.advanceTimersByTimeAsync(61_000)
+    await wrapper.get('.send-code').trigger('click')
+    await flushPromises()
+    expect(auth.send.mock.calls).toEqual([
+      ['email', 'singer@example.com', 'register', 'en'],
+      ['email', 'singer@example.com', 'register', 'zh-CN'],
+    ])
   })
 
   it.each([
@@ -336,7 +357,7 @@ describe('explicit Google binding', () => {
     await address.setValue('other@example.com')
     await wrapper.get('.send-code').trigger('click')
     await flushPromises()
-    expect(auth.send.mock.calls).toEqual([['email', 'singer@example.com', 'google-link']])
+    expect(auth.send.mock.calls).toEqual([['email', 'singer@example.com', 'google-link', 'en']])
     expect(auth.linkGoogle).not.toHaveBeenCalled()
     await wrapper.get('#login-code').setValue('654321')
     expect(wrapper.get('button[type="submit"]').text()).toBe('Link Google account')
@@ -358,7 +379,7 @@ describe('explicit Google binding', () => {
     await wrapper.get('#login-email').setValue('singer@example.com')
     await wrapper.get('.send-code').trigger('click')
     await flushPromises()
-    expect(auth.send).toHaveBeenLastCalledWith('email', 'singer@example.com', 'sign-in')
+    expect(auth.send).toHaveBeenLastCalledWith('email', 'singer@example.com', 'sign-in', 'en')
   })
 
   it('keeps binding unavailable when the Google authorization has expired', async () => {

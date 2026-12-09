@@ -1,0 +1,22 @@
+{
+  "templates": [
+    {
+      "languageTag": "en",
+      "templateType": "Register",
+      "details": {
+        "subject": "Your Cheerful Music verification code",
+        "content": "Your Cheerful Music verification code is {{code}}. Do not share this code with anyone.",
+        "contentType": "text/plain"
+      }
+    },
+    {
+      "languageTag": "zh-CN",
+      "templateType": "Register",
+      "details": {
+        "subject": "Cheerful Music 注册验证码",
+        "content": "你的 Cheerful Music 验证码为 {{code}}。请勿向他人提供此验证码。",
+        "contentType": "text/plain"
+      }
+    }
+  ]
+}

@@ -14,6 +14,8 @@
 
 ## 正式环境单邮箱灰度
 
+在预发和获准变更的正式环境中，将实际负责注册的 Logto 实例的 SMTP `Register` 默认主题和正文更新为英文。保存当前 `Register` 配置后，用有权修改邮件模板的管理凭据将 [中英文注册邮件模板](registration-email-templates.json) 提交给 `PUT /api/email-templates`。使用受控收件箱验证 `/`、`/zh/` 和未传 `locale` 的发码请求，并用收件验证码完成注册。 [Logto 邮件模板 API](https://openapi.logto.io/operation/operation-replaceemailtemplates)
+
 邮件和 Google 连接器分开配置和启用。使用 [本地配置生成器](render-canary-connector.py) 生成 Logto 1.45.0 控制台所需的配置。使用 `directmail-smtp --identity <杭州已验证的 login.cheerfulmusic.com 发件地址>` 或 `google --identity <站点现用 OAuth Client ID>`，均需传入仓库外的 `--secret-file` 和私有目录中的 `--output`。生成器只创建权限为 `0600` 的新文件。DirectMail 使用杭州端点的 465 端口及 TLS，包含此版本要求的 Register、SignIn、ForgotPassword 和 Generic 四种模板；邮箱灰度只对获准收件人发送。Google 复用站点客户端，先确认连接器实例 ID 和实际采用的回调流程。 [SMTP 连接器规范](https://docs.logto.io/integrations/smtp) · [Google 连接器规范](https://docs.logto.io/integrations/google)
 
 | 材料 | 交接方式 |

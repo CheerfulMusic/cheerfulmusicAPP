@@ -66,6 +66,7 @@ class NativeAuthenticationIntegrationTest {
     private record VenueMigration(String cloudHash,String localHash,String owner) {}
     private static volatile VenueMigration venueMigration;
     private static final AtomicInteger SENT=new AtomicInteger();
+    private static final Map<String,String> REGISTRATION_EMAIL_LANGUAGES = new ConcurrentHashMap<>();
     private static final String CANARY_LEASE_ID="0123456789abcdef0123456789abcdef";
     private static final String CANARY_LEASE_KEY="qingfeng:login:canary:lease:"+CANARY_LEASE_ID;
     private static final String RECOVERY_EMAIL="canary-orphan@example.test";
@@ -77,7 +78,7 @@ class NativeAuthenticationIntegrationTest {
     private static final HttpServer PROVIDER, VENUE_LOCAL;
     private static final String REDIRECT="http://127.0.0.1:8081/api/public/auth/logto/callback";
     private static final class Flow {
-        volatile String id,state,nonce,challenge,event,channel,value,verification,googleCredential;
+        volatile String id,state,nonce,challenge,event,channel,value,verification,googleCredential,locale;
         volatile boolean verified,identified,redeemed;
     }
     static {
@@ -255,6 +256,21 @@ class NativeAuthenticationIntegrationTest {
     }
     private HttpResponse<String> post(Browser browser,String path,Object data)throws Exception{return send(browser.client,"POST","/api/public/auth/native"+path,data,browser.csrf);}
     private HttpResponse<String> code(Browser browser,String channel,String value,String purpose)throws Exception{return post(browser,"/code",Map.of("channel",channel,"identifier",value,"purpose",purpose));}
+
+    @Test void sendsRegistrationEmailInTheRequestedLanguageWithEnglishFallback() throws Exception {
+        String chinese = "locale-" + email();
+        String english = "locale-" + email();
+        String legacy = "locale-" + email();
+        var browser = browser();
+        assertEquals(200, post(browser, "/code", Map.of("channel", "email", "identifier", chinese,
+            "purpose", "register", "locale", "zh-CN")).statusCode());
+        assertEquals(200, post(browser, "/code", Map.of("channel", "email", "identifier", english,
+            "purpose", "register", "locale", "en")).statusCode());
+        assertEquals(200, code(browser, "email", legacy, "register").statusCode());
+        assertEquals("zh-CN", REGISTRATION_EMAIL_LANGUAGES.remove(chinese));
+        assertEquals("en", REGISTRATION_EMAIL_LANGUAGES.remove(english));
+        assertEquals("en", REGISTRATION_EMAIL_LANGUAGES.remove(legacy));
+    }
     private static String email(){return "user-"+UUID.randomUUID()+"@example.test";}
     private String cookie(Browser browser){return browser.cookies.getCookieStore().getCookies().stream().filter(c->c.getName().equals("QF_SESSION")).map(HttpCookie::getValue).findFirst().orElseThrow();}
 
@@ -1118,6 +1134,7 @@ class NativeAuthenticationIntegrationTest {
             boolean googleStart="POST".equals(x.getRequestMethod());
             var parameters=googleStart?new String(x.getRequestBody().readAllBytes(),StandardCharsets.UTF_8):x.getRequestURI().getRawQuery();
             var query=query(parameters);var f=new Flow();f.id=UUID.randomUUID().toString();f.state=query.get("state");f.nonce=query.get("nonce");f.challenge=query.get("code_challenge");FLOWS.put(f.id,f);
+            f.locale = query.get("ui_locales");
             assertEquals("S256",query.get("code_challenge_method"));assertFalse(query.containsKey("code_verifier"));
             x.getResponseHeaders().add("Set-Cookie","interaction="+f.id+"; Path=/; HttpOnly");
             if(googleStart){
@@ -1172,6 +1189,9 @@ class NativeAuthenticationIntegrationTest {
         if(path.equals("/api/experience/verification/verification-code")){
             if(body.path("identifier").path("value").asText().startsWith("unavailable-")){reply(x,503,Map.of("code","connector.unavailable"));return;}
             SENT.incrementAndGet();f.channel=body.path("identifier").path("type").asText();f.value=body.path("identifier").path("value").asText();f.verification="v-"+f.id;
+            if (f.value.startsWith("locale-") && "Register".equals(body.path("interactionEvent").asText())) {
+                REGISTRATION_EMAIL_LANGUAGES.put(f.value, f.locale == null ? "" : f.locale);
+            }
             if(f.channel.equals("phone")&&Boolean.getBoolean("qf.auth.capacity.load")) {
                 assertTrue(BRIDGE_PORT>0);
                 var callback=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+BRIDGE_PORT+"/api/public/auth/sms/deliver"))

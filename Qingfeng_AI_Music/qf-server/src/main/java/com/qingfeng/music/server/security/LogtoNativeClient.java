@@ -101,8 +101,14 @@ public final class LogtoNativeClient {
     }
 
     public Interaction begin(String event) {
+        return begin(event, null);
+    }
+
+    public Interaction begin(String event, String locale) {
         var flow=new Interaction(newCookies(), token(), token(), token());
-        follow(flow, URI.create(registration.getProviderDetails().getAuthorizationUri()+"?"+authorizationQuery(flow)), false);
+        String query = authorizationQuery(flow);
+        if (locale != null) query += "&ui_locales=" + encode(locale);
+        follow(flow, URI.create(registration.getProviderDetails().getAuthorizationUri()+"?"+query), false);
         api(flow.cookies,"PUT","/api/experience",Map.of("interactionEvent",event));
         return flow;
     }
