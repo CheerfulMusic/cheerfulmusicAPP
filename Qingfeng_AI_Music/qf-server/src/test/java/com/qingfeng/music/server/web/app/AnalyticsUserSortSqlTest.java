@@ -95,6 +95,23 @@ class AnalyticsUserSortSqlTest {
         assertEquals("newest", latest.get(0), "Newest must be selected from all users, not re-sort the active top 50");
     }
 
+    @Test
+    void registrationsCountAccountsWithoutTrackingAndIgnoreNewBindingsForOldAccounts() {
+        var since = Timestamp.from(Instant.now().minus(30, ChronoUnit.DAYS));
+        var old = Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS));
+        jdbc.update("INSERT INTO creator_google_identity VALUES (?,?,?,?)", "old", "old@example.com", "Old", old);
+        jdbc.update("INSERT INTO creator_oidc_identity VALUES (?,?,?,?,?)", "old", "old@example.com", null, "Old", Timestamp.from(recent));
+        jdbc.update("INSERT INTO creator_google_identity VALUES (?,?,?,?)", "new", "new@example.com", "New", Timestamp.from(recent));
+        jdbc.update("INSERT INTO creator_authing_identity VALUES (?,?,?,?)", "new", "new@example.com", "New", Timestamp.from(recent));
+        jdbc.update("INSERT INTO creator_oidc_identity VALUES (?,?,?,?,?)", "boundary", null, "****1234", null, since);
+        var detail = new AnalyticsDetailService(jdbc);
+        assertEquals(2, detail.newRegisteredUsers(since));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM site_event", Integer.class));
+        var body = controller.summary(30).getBody();
+        assertFalse(body.containsKey("error"));
+        assertEquals(1L, body.get("newUsers"));
+    }
+
     @Test @SuppressWarnings("unchecked")
     void dashboardCanPaginateBeyondTheLegacyFiftyRowLimit() {
         for (int i = 0; i < 51; i++) {

@@ -28,6 +28,13 @@ function stubFetch(handler: (url: string) => Response | Promise<Response>) {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('AnalyticsPage 状态机', () => {
+  it.each([92, 0, undefined])('核心指标展示新增注册数 %s，旧接口缺失时显示占位', async newUsers => {
+    stubFetch(url => url.includes('/access') ? json({ allowed: true, viewer: 'a@example.com' }) : json(summaryFor(10, { newUsers })))
+    const wrapper = mount(AnalyticsPage)
+    await flushPromises()
+    const card = wrapper.findAll('.analytics-kpis .kpi').find(card => card.text().includes('新增注册用户'))!
+    expect(card.find('.kpi-value').text()).toBe(newUsers === undefined ? '—' : String(newUsers))
+  })
   it('白名单账号正常加载：展示真实指标且不出现错误态', async () => {
     stubFetch(url => url.includes('/access') ? json({ allowed: true, viewer: 'a@example.com' }) : json(summaryFor(1_234)))
     const wrapper = mount(AnalyticsPage)

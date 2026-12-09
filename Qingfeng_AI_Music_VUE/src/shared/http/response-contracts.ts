@@ -108,6 +108,7 @@ const analyticsSummaryBody=(v:unknown)=>{
  if(!obj(v)||typeof v.allowed!=='boolean')return false
  if(v.allowed!==true)return true
  if(v.error!==undefined)return text(v.error)&&v.totals===undefined&&v.daily===undefined
+ if(v.newUsers!==undefined&&(!Number.isSafeInteger(v.newUsers)||Number(v.newUsers)<0))return false
  if(obj(v.recharge)&&v.recharge.amountsByCurrency!==undefined){
   const amounts=v.recharge.amountsByCurrency
   if(!obj(amounts)||!Object.entries(amounts).every(([currency,amount])=>/^[A-Z]{3}$/.test(currency)&&typeof amount==='number'&&Number.isFinite(amount)))return false

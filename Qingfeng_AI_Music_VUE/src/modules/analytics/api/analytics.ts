@@ -21,7 +21,7 @@ export interface AnalyticsRecharge { orders: number; amount: number; credits: nu
 export interface AnalyticsCountryRow { country: string; countryCode?: string; visitors: number; hits: number }
 export interface AnalyticsSummary {
   allowed: boolean; days?: number; totals?: AnalyticsTotals; daily?: AnalyticsDaily[]
-  pages?: AnalyticsPageRow[]; users?: AnalyticsUserRow[]; creations?: number
+  pages?: AnalyticsPageRow[]; users?: AnalyticsUserRow[]; creations?: number; newUsers?: number
   recharge?: AnalyticsRecharge; recharges?: AnalyticsRechargeRow[]; error?: string
   countries?: AnalyticsCountryRow[]
 }

@@ -11,6 +11,10 @@ const user = {
 const summary = { allowed: true, days: 30, totals, daily, pages, users: [user] }
 
 describe('数据看板响应契约', () => {
+  it('新增注册数允许旧接口缺省，拒绝负数、字符串和小数', () => {
+    for (const newUsers of [0, 92]) expect(validResponse('app/analytics/summary', 'GET', { ...summary, newUsers })).toBe(true)
+    for (const newUsers of [-1, '92', 1.5, null]) expect(validResponse('app/analytics/summary', 'GET', { ...summary, newUsers })).toBe(false)
+  })
   it('完整 summary 通过校验', () => {
     expect(validResponse('app/analytics/summary', 'GET', summary)).toBe(true)
   })
