@@ -25,6 +25,9 @@ qingfeng.providers.mureka.api-key=
 # 火山引擎Key只放实际私有配置；需先确认是歌曲服务还是Seed Audio音频服务。
 # 填入Key不会自动启用生成。
 qingfeng.providers.volcengine.api-key=
+# 照片写词只使用国际版独立密钥；不会借用国内 Ark 密钥。普通文字写词的 Pro 型号与此独立。
+qingfeng.providers.byteplus.api-key=
+qingfeng.lyrics.photo.byteplus-model=seed-2-0-mini-260428
 # KIE Suno，统一任务API；密钥仅填入实际local.properties或KIE_API_KEY环境变量。
 qingfeng.providers.kie.api-key=
 qingfeng.providers.kie.model=V6

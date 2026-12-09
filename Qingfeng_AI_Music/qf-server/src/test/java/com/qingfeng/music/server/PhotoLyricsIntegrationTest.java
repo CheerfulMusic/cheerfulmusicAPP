@@ -41,7 +41,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
-    "qingfeng.lyrics.photo.enabled=true", "qingfeng.providers.ark.api-key=offline-test",
+    "qingfeng.lyrics.photo.enabled=true", "qingfeng.providers.byteplus.api-key=offline-test",
     "qingfeng.credits.enabled=true", "qingfeng.credits.lyrics-cost=5",
     "spring.sql.init.schema-locations=classpath:db/test/audio_version_annotations.sql,classpath:db/migration/V63__creation_quotes.sql",
     "spring.datasource.url=jdbc:h2:mem:photo_lyrics;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
@@ -57,6 +57,7 @@ class PhotoLyricsIntegrationTest {
     @Autowired AtomicInteger qwenPhotoCalls;
     @Autowired JdbcTemplate jdbc;
     @Autowired CreditsLedger credits;
+    @Autowired com.qingfeng.music.lyrics.application.CompositionRequests requests;
 
     @TestConfiguration(proxyBeanMethods=false)
     static class OfflinePhoto {
@@ -90,7 +91,7 @@ class PhotoLyricsIntegrationTest {
                 if (work.story().startsWith("兜底")) {
                     throw new DomainException("LYRICS_PROVIDER_REJECTED", "豆包测试拒绝");
                 }
-                var draft = photoDraft("DOUBAO");
+                var draft = photoDraft("BYTEPLUS");
                 if (work.story().equals("选了歌词模板")) {
                     String lyrics = structure.sections().stream()
                         .map(section -> "[" + section + "]" + ("Interlude".equals(section) ? "" : "\n和你一起看海"))
@@ -167,7 +168,7 @@ class PhotoLyricsIntegrationTest {
         String revision=field(created,"id");
         assertEquals("海边",field(created,"title"));
         assertFalse(JSON.readTree(created.body()).path("confirmed").asBoolean());
-        assertEquals("DOUBAO",field(created,"source"));
+        assertEquals("BYTEPLUS",field(created,"source"));
         assertEquals("ABCD",field(created,"templateId"));
         assertFalse(JSON.readTree(created.body()).path("chorusFirst").asBoolean());
         PhotoLyricsWriter.DEFAULT_STRUCTURE.validate(field(created,"lyrics"));
@@ -265,6 +266,15 @@ class PhotoLyricsIntegrationTest {
         assertEquals(balanceBefore, credits.balance(owner));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM credit_consumption WHERE work_id=? AND request_key=? AND refunded=1", Integer.class, work, key));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM lyric_revision WHERE work_id=?", Integer.class, work));
+        int callsAfterFailure = photoCalls.get();
+        int backupsAfterFailure = qwenPhotoCalls.get();
+        requests.failed(work, key, "LYRICS_RESPONSE_INVALID");
+        requests.failed(work, key, "LYRICS_RESPONSE_INVALID");
+        assertTrue(upload(session, root, key, photo(Color.BLUE)).statusCode() >= 400);
+        assertEquals(balanceBefore, credits.balance(owner));
+        assertEquals(callsAfterFailure, photoCalls.get());
+        assertEquals(backupsAfterFailure, qwenPhotoCalls.get());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM credit_consumption WHERE work_id=? AND request_key=? AND refunded=1", Integer.class, work, key));
     }
 
     @Test void ambiguousTimeoutKeepsTheOriginalRequestWithNoSecondProvider() throws Exception {

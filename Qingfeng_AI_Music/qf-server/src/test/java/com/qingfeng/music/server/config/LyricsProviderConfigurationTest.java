@@ -11,24 +11,35 @@ import org.springframework.mock.env.MockEnvironment;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LyricsProviderConfigurationTest {
-    @Test void photoCapabilityUsesItsOwnProviders() {
+    @Test void photoCapabilityRequiresTheInternationalKeyAndNeverBorrowsDomesticCredentials() {
         var env = new MockEnvironment().withProperty("qingfeng.lyrics.photo.enabled", "true")
-            .withProperty("qingfeng.providers.ark.api-key", "")
-            .withProperty("qingfeng.lyrics.photo.qwen-api-key", "")
+            .withProperty("qingfeng.providers.ark.api-key", "offline-domestic-key")
+            .withProperty("qingfeng.lyrics.photo.qwen-api-key", "offline-qwen-key")
+            .withProperty("qingfeng.lyrics.photo.gemini-primary-enabled", "true")
             .withProperty("OPENAI_API_KEY", "offline-openai-key");
         assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
-        env.setProperty("qingfeng.providers.ark.api-key", "offline-ark-key");
-        assertTrue(LyricsCompositionConfiguration.photoLyricsConfigured(env));
-        env = new MockEnvironment().withProperty("qingfeng.lyrics.photo.enabled", "true")
-            .withProperty("qingfeng.providers.ark.api-key", "");
-        env.setProperty("qingfeng.providers.qwen.api-key", "offline-qwen-key");
-        assertTrue(LyricsCompositionConfiguration.photoLyricsConfigured(env));
-        env.setProperty("qingfeng.lyrics.photo.qwen-endpoint", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
-        assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
-        env.setProperty("qingfeng.lyrics.photo.qwen-api-key", "offline-dashscope-key");
+        assertThrows(IllegalArgumentException.class, () -> new LyricsCompositionConfiguration().photoLyricsWriter(env));
+        env.setProperty("BYTEPLUS_API_KEY", "offline-international-key");
         assertTrue(LyricsCompositionConfiguration.photoLyricsConfigured(env));
         env.setProperty("qingfeng.lyrics.photo.enabled", "false");
         assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
+    }
+
+    @Test void photoMiniIsIndependentOfTheTextProModelAndLegacyPhotoFlags() {
+        var env = new MockEnvironment().withProperty("qingfeng.lyrics.photo.enabled", "true")
+            .withProperty("qingfeng.providers.byteplus.api-key", "offline-international-key")
+            .withProperty("qingfeng.providers.byteplus.model", "seed-2-0-pro-260328")
+            .withProperty("qingfeng.providers.ark.api-key", "offline-domestic-key")
+            .withProperty("qingfeng.lyrics.photo.doubao-model", "domestic-model")
+            .withProperty("qingfeng.lyrics.photo.gemini-primary-enabled", "true")
+            .withProperty("qingfeng.lyrics.photo.qwen-api-key", "");
+        var writer = new LyricsCompositionConfiguration().photoLyricsWriter(env);
+        assertInstanceOf(com.qingfeng.music.infrastructure.provider.ChatPhotoLyricsWriter.class, writer);
+        assertEquals("BYTEPLUS", org.springframework.test.util.ReflectionTestUtils.getField(writer, "source"));
+        assertEquals("seed-2-0-mini-260428", org.springframework.test.util.ReflectionTestUtils.getField(writer, "model"));
+        assertEquals(java.net.URI.create("https://ark.ap-southeast.bytepluses.com/api/v3/chat/completions"),
+            org.springframework.test.util.ReflectionTestUtils.getField(writer, "endpoint"));
+        assertEquals("offline-international-key", org.springframework.test.util.ReflectionTestUtils.getField(writer, "key"));
     }
     private final LyricsCompositionConfiguration config = new LyricsCompositionConfiguration();
     private LyricsWriter customWriter(MockEnvironment env) {
@@ -69,6 +80,8 @@ class LyricsProviderConfigurationTest {
         assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
 
         env.setProperty("qingfeng.lyrics.photo.gemini-primary-enabled", "true");
+        assertFalse(LyricsCompositionConfiguration.photoLyricsConfigured(env));
+        env.setProperty("BYTEPLUS_API_KEY", "offline-byteplus-key");
         assertTrue(LyricsCompositionConfiguration.photoLyricsConfigured(env));
         assertNotNull(config.photoLyricsWriter(env));
 

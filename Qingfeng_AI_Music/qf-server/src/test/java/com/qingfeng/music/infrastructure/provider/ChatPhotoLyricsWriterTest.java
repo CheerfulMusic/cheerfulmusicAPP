@@ -32,7 +32,7 @@ class ChatPhotoLyricsWriterTest {
         "plan", Map.of("requirements", "", "suggestedArrangement", "Warm folk", "negativeTags", "",
             "summaryZh", "民谣", "summaryEn", "Folk", "vocalGender", "AUTO"))));
 
-    @ParameterizedTest @ValueSource(strings = {"DOUBAO", "QWEN", "GEMINI"})
+    @ParameterizedTest @ValueSource(strings = {"BYTEPLUS", "DOUBAO", "QWEN", "GEMINI"})
     void refinesPhotoLyricsSeparatelyAndKeepsTheirMetadataAndRepairInput(String provider) throws Exception {
         try (var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS), new Reply(200, "{\"6\":\"海风吹过沙滩\"}"))) {
             var writer = model.writer(provider);
@@ -54,11 +54,13 @@ class ChatPhotoLyricsWriterTest {
                 assertFalse(initial.has("enable_thinking"));
                 assertFalse(initial.has("thinking"));
             }
+            if ("BYTEPLUS".equals(provider)) assertEquals("disabled", initial.at("/thinking/type").asText());
 
             var review = model.calls.get(1);
             assertEquals(initial.path("model"), review.path("model"));
             assertEquals(LyricsWritingPrompt.refinement("zh-CN"), review.at("/messages/0/content").asText());
             assertFalse(review.has("response_format"));
+            if ("BYTEPLUS".equals(provider)) assertEquals("disabled", review.at("/thinking/type").asText());
             assertTrue(review.at("/messages/1/content").isString());
             var input = JSON.readTree(review.at("/messages/1/content").asText());
             assertEquals(FIRST_LYRICS, input.at("/candidate/lyrics").asText());
@@ -75,6 +77,7 @@ class ChatPhotoLyricsWriterTest {
             assertEquals(Map.of(6, "海风吹过沙滩"), writer.repairSections(
                 new LyricsWriter.SectionRepair(WORK, "zh-CN", "", "", draft, Map.of(6, "Bridge"))));
             assertEquals(3, model.calls.size());
+            if ("BYTEPLUS".equals(provider)) assertEquals("disabled", model.calls.get(2).at("/thinking/type").asText());
             var repair = JSON.readTree(model.calls.get(2).at("/messages/1/content").asText());
             assertEquals("海面与沙滩", repair.path("photoSummary").asText());
             assertEquals(REFINED_LYRICS, repair.path("lyrics").asText());
@@ -85,7 +88,7 @@ class ChatPhotoLyricsWriterTest {
     @ParameterizedTest @ValueSource(ints = {200, 503, 504})
     void failedRefinementNeitherReturnsTheInitialDraftNorRestartsPhotoGeneration(int status) throws Exception {
         try (var model = new PhotoModel(SONG, new Reply(status, "{\"title\":\"格式错误\"}"))) {
-            var route = new FallbackPhotoLyricsWriter(model.writer("DOUBAO"), (work, language, photos, direction, structure) -> {
+            var route = FallbackPhotoLyricsWriter.beforeAcceptance(model.writer("BYTEPLUS"), (work, language, photos, direction, structure) -> {
                 throw new AssertionError("A failed refinement must not start generation on the backup");
             });
             var failure = assertThrows(DomainException.class, () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
@@ -135,6 +138,25 @@ class ChatPhotoLyricsWriterTest {
             } else {
                 var failure = assertThrows(DomainException.class, () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
                 assertEquals(status == 504 ? "LYRICS_PROVIDER_TIMEOUT" : "LYRICS_PROVIDER_NETWORK_ERROR", failure.code());
+            }
+            assertEquals(1, model.calls.size());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(ints = {401, 404, 429, 500, 502, 503, 504})
+    void bytePlusPhotoNeverSwitchesAfterAnUncertainSubmission(int status) throws Exception {
+        try (var model = new PhotoModel(new Reply(status, ""))) {
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var backup = new LyricsWriter.Draft("海边", FIRST_LYRICS);
+            var route = FallbackPhotoLyricsWriter.beforeAcceptance(model.writer("BYTEPLUS"),
+                (work, language, photos, direction, structure) -> { calls.incrementAndGet(); return backup; });
+            if (status == 502 || status == 504) {
+                var failure = assertThrows(DomainException.class, () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
+                assertEquals(status == 504 ? "LYRICS_PROVIDER_TIMEOUT" : "LYRICS_PROVIDER_NETWORK_ERROR", failure.code());
+                assertEquals(0, calls.get());
+            } else {
+                assertSame(backup, route.write(WORK, "zh-CN", PHOTOS, DIRECTION));
+                assertEquals(1, calls.get());
             }
             assertEquals(1, model.calls.size());
         }

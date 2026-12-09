@@ -21,6 +21,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
+    public static final String BYTEPLUS_MODEL = "seed-2-0-mini-260428";
     public static final String DOUBAO_MODEL = "doubao-seed-2-0-mini-260428";
     public static final String QWEN_MODEL = "qwen3.8-flash";
     private static final URI ARK_CHAT = URI.create("https://ark.cn-beijing.volces.com/api/v3/chat/completions");
@@ -70,6 +71,14 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
 
     public static ChatPhotoLyricsWriter doubao(String key, String model) {
         return new ChatPhotoLyricsWriter("DOUBAO", key, model, ARK_CHAT, client());
+    }
+
+    public static ChatPhotoLyricsWriter byteplus(String key, String model, String proxyUrl) {
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("Photo lyrics require a BytePlus API key");
+        if (model == null || model.isBlank()) model = BYTEPLUS_MODEL;
+        var client = LyricsHttpTransport.configureProxy(HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER), proxyUrl, "BytePlus").build();
+        return new ChatPhotoLyricsWriter("BYTEPLUS", key.trim(), model.trim(), BytePlusLyricsWriter.CHAT_ENDPOINT, client);
     }
 
     public static ChatPhotoLyricsWriter gemini(String key, String model, String proxyUrl) {
@@ -200,7 +209,7 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
             "max_tokens", maxTokens, "stream", false));
         if (structured) input.put("response_format", Map.of("type", "json_object"));
         if (lowReasoning) input.put("reasoning_effort", "low");
-        if ("DOUBAO".equals(source)) input.put("thinking", Map.of("type", "disabled"));
+        if ("DOUBAO".equals(source) || "BYTEPLUS".equals(source)) input.put("thinking", Map.of("type", "disabled"));
         else if ("QWEN".equals(source)) input.put("enable_thinking", false);
         return json.writeValueAsString(input);
     }
