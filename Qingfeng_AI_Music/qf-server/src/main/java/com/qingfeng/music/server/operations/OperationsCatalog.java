@@ -28,10 +28,10 @@ final class OperationsCatalog implements EditorialCatalog {
             "hometown-electronic", "/media/explore-electronic-v1.jpg",
             "river-instrumental", "/media/explore-instrumental-v1.jpg");
     private static final List<Track> VOCAL_TRACKS = List.of(
-            new Track(new TrackRef(Source.SAMPLE, "vocal-hu-ran-xia-qi-yu", 0), "忽然下起雨", "", "/media/recommendations/vocal-hu-ran-xia-qi-yu-b6f3f97e3182-preview-128.mp3", "/media/recommendations/vocal-hu-ran-xia-qi-yu-cover.webp", null, null, "华语流行"),
-            new Track(new TrackRef(Source.SAMPLE, "vocal-liu-lang-shi-ren", 0), "流浪诗人", "", "/media/recommendations/vocal-liu-lang-shi-ren-58376af9823c-preview-128.mp3", "/media/recommendations/vocal-liu-lang-shi-ren-cover.webp", null, null, "华语流行"),
-            new Track(new TrackRef(Source.SAMPLE, "vocal-ming-tian-zai-shuo", 0), "明天再说", "", "/media/recommendations/vocal-ming-tian-zai-shuo-5fb7dd7a316d-preview-128.mp3", "/media/recommendations/vocal-ming-tian-zai-shuo-cover.webp", null, null, "华语流行"),
-            new Track(new TrackRef(Source.SAMPLE, "vocal-zou-le-na-me-yuan", 0), "走了那么远", "", "/media/recommendations/vocal-zou-le-na-me-yuan-5ecdb2d00d7a-preview-128.mp3", "/media/recommendations/vocal-zou-le-na-me-yuan-cover.webp", null, null, "华语流行"));
+            new Track(new TrackRef(Source.SAMPLE, "vocal-hu-ran-xia-qi-yu", 0), "忽然下起雨", "是二哈ya", "/media/recommendations/vocal-hu-ran-xia-qi-yu-b6f3f97e3182-preview-128.mp3", "/media/recommendations/vocal-hu-ran-xia-qi-yu-cover.webp", null, null, "华语流行"),
+            new Track(new TrackRef(Source.SAMPLE, "vocal-liu-lang-shi-ren", 0), "流浪诗人", "吴大文Daven Wu", "/media/recommendations/vocal-liu-lang-shi-ren-58376af9823c-preview-128.mp3", "/media/recommendations/vocal-liu-lang-shi-ren-cover.webp", null, null, "华语流行"),
+            new Track(new TrackRef(Source.SAMPLE, "vocal-ming-tian-zai-shuo", 0), "明天再说", "马超", "/media/recommendations/vocal-ming-tian-zai-shuo-5fb7dd7a316d-preview-128.mp3", "/media/recommendations/vocal-ming-tian-zai-shuo-cover.webp", null, null, "华语流行"),
+            new Track(new TrackRef(Source.SAMPLE, "vocal-zou-le-na-me-yuan", 0), "走了那么远", "茹蔚", "/media/recommendations/vocal-zou-le-na-me-yuan-5ecdb2d00d7a-preview-128.mp3", "/media/recommendations/vocal-zou-le-na-me-yuan-cover.webp", null, null, "华语流行"));
     private static final List<Track> SUMMIT_TRACKS = List.of(
             summit("avenue-at-4-am", "Avenue at 4 AM", "Ace007"),
             summit("crosstown-at-three", "Crosstown at Three", "Ace007"),
