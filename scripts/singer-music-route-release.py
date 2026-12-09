@@ -1,4 +1,5 @@
 """Digest-bound same-schema music routing rollout for both APIs and the B worker."""
+from contextlib import contextmanager
 import argparse
 import importlib.util
 import io
@@ -75,22 +76,70 @@ class Release(transport.Release):
         need(before==migrations(checked(p['previousJar']),BASE),'API migration resources differ')
         self.art=dict(jarSha=p['jar']['sha256'],siteSha=p['web']['sha256'],indexSha=p['frontendIndexSha'],brandSha=p['staticFiles'])
 
+    def attach_cloud_transport(self):
+        if self.plan.get('nodeTransport')!='cloud-assistant':return
+        source=checked(self.plan['cloudNodeTransport'])
+        need(source.name=='singer-cloud-node.py','Unexpected Cloud Assistant helper')
+        need(self.git('hash-object','--no-filters',str(source))==self.git('rev-parse',self.operator+':scripts/'+source.name),
+             'Tracked cloud transport differs')
+        spec=importlib.util.spec_from_file_location('music_route_cloud_node',source)
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        self.cloud_transport=module.CloudNodeTransport(self,uncertain_type=transport.UncertainOperation)
+        self.run_node=self.cloud_transport.run_node
+
+    def prepared_binding(self,owner):
+        binding=self.plan.get('resumePrepared',{})
+        need(re.fullmatch(transport.ID,owner or '') and binding.get('owner')==owner,'Prepared window owner differs')
+        old_path=checked(binding['plan'])
+        need(old_path.resolve()!=self.path.resolve(),'Original prepared plan must remain immutable')
+        old=json.loads(old_path.read_bytes())
+        allowed={'operatorCommit','nodeTransport','cloudNodeTransport','resumePrepared'}
+        need({k:v for k,v in self.plan.items() if k not in allowed}=={k:v for k,v in old.items() if k not in allowed},
+             'Prepared candidate, baseline or packet changed')
+        need(self.plan.get('nodeTransport')=='cloud-assistant','Prepared recovery requires verified cloud transport')
+        return old
+
+    def check_prepared(self):
+        need(self.position()==(100,100),'Prepared baseline ALB differs')
+        for node in self.nodes:
+            observed=self.node(node,'pre')
+            for role in ('api','worker') if node=='B' else ('api',):
+                need(all(observed[role][k]==self.pins[node][role][k] for k in ('pid','invocation','source','jar','jarSha')),
+                     node+' prepared baseline process changed')
+            params=dict(NODE=node,OWNER=self.owner,CANDIDATE=self.commit,ART=self.art,PIN=self.pins[node])
+            source='\n'.join(k+'='+repr(v) for k,v in params.items())+'\n'+PREPARED_PROOF
+            result=self.run_node(node,source,60)
+            need(all(result.get(k)==v for k,v in dict(node=node,owner=self.owner,commit=self.commit,
+                 phase='resume-prepared-proof',prepared=True).items()),'Prepared artifacts not independently confirmed')
+
+    @contextmanager
+    def prepared_window(self,owner):
+        self.owner=owner;self.safe()
+        try:yield owner
+        except BaseException:raise
+        else:self.mutex.release(self.repo,owner)
+
     def preview(self):
         self.safe()
         need(self.position()==(100,100),'ALB baseline differs')
         return {node:self.node(node,'pre') for node in self.nodes}
 
-    def publish(self):
-        self.preview()
-        with self.mutex.window(self.repo,self.commit,'music-routing-api-ab-worker-v91') as token:
+    def publish(self,prepared_owner=None):
+        if prepared_owner is None:self.preview()
+        else:
+            self.prepared_binding(prepared_owner)
+            self.owner=prepared_owner;self.safe();self.check_prepared()
+        window=self.mutex.window(self.repo,self.commit,'music-routing-api-ab-worker-v91') if prepared_owner is None else self.prepared_window(prepared_owner)
+        with window as token:
             self.owner=token;held=[];attempted=[];self.worker_attempted=False
             try:
                 self.safe();need(self.position()==(100,100),'ALB changed while acquiring lock')
-                for node in self.nodes:
-                    initialized=self.node(node,'init')
-                    self.upload(node,initialized['stage'])
-                    self.note('runtime snapshot '+node,self.node(node,'prepare'))
-                self.note('worker backup',self.node('B','prepare_worker'))
+                if prepared_owner is None:
+                    for node in self.nodes:
+                        initialized=self.node(node,'init')
+                        self.upload(node,initialized['stage'])
+                        self.note('runtime snapshot '+node,self.node(node,'prepare'))
+                    self.note('worker backup',self.node('B','prepare_worker'))
                 for node in self.nodes:
                     held.append(node);self.note('hold paid intake '+node,self.node(node,'hold_intake'))
                 self.intake_closed_at=time.time()
@@ -129,12 +178,63 @@ class Release(transport.Release):
                 return False
         self.owner=None;self.safe();return True
 
+PREPARED_PROOF = r"""
+from pathlib import Path
+import hashlib,json,stat
+stage=Path('/data/qf-release-staging')/CANDIDATE/('google-link-'+OWNER)
+def checked_file(path):
+    path=Path(path); info=path.lstat()
+    assert info.st_uid==0 and stat.S_ISREG(info.st_mode) and path.resolve()==path,'Unsafe prepared artifact'
+    return path
+def sha(path):
+    h=hashlib.sha256()
+    with checked_file(path).open('rb') as stream:
+        for chunk in iter(lambda:stream.read(1048576),b''):h.update(chunk)
+    return h.hexdigest()
+def doc(path):return json.loads(checked_file(path).read_bytes())
+def receipt(action):
+    result=doc(stage/('result-'+action+'.json'))
+    assert all(result.get(k)==v for k,v in dict(node=NODE,owner=OWNER,commit=CANDIDATE,phase=action).items()),'Prepared receipt identity changed'
+    assert result.get('candidateJarSha')==ART['jarSha'],'Prepared candidate differs'
+    return result
+def state(name,override):
+    value=doc(stage/name)
+    assert not Path(value['drop']).exists(),'Prepared override already installed'
+    assert sha(stage/override)==value.get('candidateDropSha',value.get('dropSha')),'Prepared override changed'
+    for path,wanted in value['baselineFiles'].items():
+        assert sha(path)==wanted,'Live prepared input changed'
+        assert sha(stage/'backup/configuration'/Path(path).relative_to('/'))==wanted,'Prepared backup changed'
+    return value
+assert stage.is_dir() and stage.resolve()==stage and stage.stat().st_uid==0 and not(stage.stat().st_mode&0o077),'Unsafe prepared stage'
+api=receipt('prepare')
+assert api.get('prepared') is True and api.get('previousJarSha')==PIN['api']['jarSha'],'API preparation differs'
+prepared=state('prepared.json','candidate-api.conf')
+website=Path('/var/www')/('qf-singer-us-site-'+CANDIDATE[:12]+'-google-link')
+assert api.get('servedIndexSha')==prepared['servedIndexSha']==sha(website/'served/index.html'),'Prepared served index changed'
+assert sha(website/'site/index.html')==ART['indexSha'],'Prepared source index changed'
+assert sha(stage/'app.jar')==ART['jarSha'] and sha(stage/'site.tar.gz')==ART['siteSha'],'Prepared artifacts changed'
+application=Path('/data/qf-singer-formal-app-v1')/('US-google-link-'+CANDIDATE[:12])/'app.jar'
+assert sha(application)==ART['jarSha'],'Installed prepared candidate changed'
+assert sha(stage/'backup/app.jar')==PIN['api']['jarSha'],'API rollback artifact changed'
+if NODE=='B':
+    worker=receipt('prepare_worker')
+    assert worker.get('workerPrepared') is True and worker.get('previousJarSha')==PIN['worker']['jarSha'],'Worker preparation differs'
+    state('worker-prepared.json','candidate-worker.conf')
+    marker=stage/'worker-state.json'
+    if marker.exists():assert doc(marker)['expected']=='baseline','Worker no longer in prepared baseline'
+    assert sha(stage/'backup/worker-app.jar')==PIN['worker']['jarSha'],'Worker rollback artifact changed'
+print(json.dumps(dict(node=NODE,owner=OWNER,commit=CANDIDATE,phase='resume-prepared-proof',prepared=True)))
+"""
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation',choices=('preflight','publish'))
+    parser.add_argument('operation',choices=('preflight','publish','resume-prepared'))
     parser.add_argument('--plan',required=True,type=Path);parser.add_argument('--plan-sha256',required=True)
+    parser.add_argument('--owner')
     args=parser.parse_args();release=Release(args.plan,args.plan_sha256)
+    need((args.operation=='resume-prepared')==bool(args.owner),'Use --owner only for resume-prepared')
+    release.attach_cloud_transport()
     if args.operation=='preflight':print(json.dumps(release.preview(),sort_keys=True))
-    else:raise SystemExit(0 if release.publish() else 2)
+    else:raise SystemExit(0 if release.publish(args.owner) else 2)
 
 if __name__=='__main__':main()
