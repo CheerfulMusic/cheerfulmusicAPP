@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import lzma
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-import zlib
 
 HOST='ecs.us-east-1.aliyuncs.com'
 PROVIDER=Path('/Users/itit/Documents/Codex/2026-12-02/https-github-com-cheerfulmusic-cheerfulmusicapp-git/work/aliyun-wb/operate.py')
@@ -29,13 +29,15 @@ class SignedRpc:
             self.auth=json.loads(subprocess.check_output([sys.executable,str(PROVIDER),'provider']))
         encode=lambda values:urllib.parse.urlencode(sorted(values.items()),quote_via=urllib.parse.quote)
         sha=lambda value:hashlib.sha256(value).hexdigest()
+        post=action=='RunCommand';body=encode(query).encode('utf-8') if post else b'';query_text='' if post else encode(query)
         headers={'host':HOST,'x-acs-date':datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-            'x-acs-action':action,'x-acs-version':'2014-05-26','x-acs-signature-nonce':str(uuid.uuid4()),'x-acs-content-sha256':sha(b'')}
+            'x-acs-action':action,'x-acs-version':'2014-05-26','x-acs-signature-nonce':str(uuid.uuid4()),'x-acs-content-sha256':sha(body)}
+        if post:headers['content-type']='application/x-www-form-urlencoded'
         names=';'.join(sorted(headers));text=''.join(k+':'+headers[k]+'\n' for k in sorted(headers))
-        canonical='\n'.join(['GET','/',encode(query),text,names,sha(b'')])
+        canonical='\n'.join(['POST' if post else 'GET','/',query_text,text,names,sha(body)])
         signature=hmac.new(self.auth['access_key_secret'].encode(),('ACS3-HMAC-SHA256\n'+sha(canonical.encode())).encode(),hashlib.sha256).hexdigest()
         headers['Authorization']='ACS3-HMAC-SHA256 Credential='+self.auth['access_key_id']+',SignedHeaders='+names+',Signature='+signature
-        req=urllib.request.Request('https://'+HOST+'/?'+encode(query),headers=headers)
+        req=urllib.request.Request('https://'+HOST+'/?'+query_text,data=body if post else None,headers=headers)
         try:
             with urllib.request.urlopen(req,timeout=15,context=ssl.create_default_context(cafile='/etc/ssl/cert.pem')) as response:return json.load(response)
         except urllib.error.HTTPError as error:
@@ -71,10 +73,10 @@ class CloudNodeTransport:
     def run_node(self,node,source,seconds):
         self.release.safe()
         binding=self.binding(node,source)
-        compressed=base64.b64encode(zlib.compress(source.encode(),9)).decode()
-        command="python3 -B - <<'QF_CLOUD_NODE'\nimport base64,zlib\nexec(compile(zlib.decompress(base64.b64decode("+repr(compressed)+")),\"release-node.py\",\"exec\"))\nQF_CLOUD_NODE\n"
-        content=base64.b64encode(command.encode()).decode()
-        if len(content)>24576:raise RuntimeError('Cloud command exceeds 24 KiB base64 boundary')
+        compressed=base64.b85encode(lzma.compress(source.encode(),preset=9)).decode('ascii')
+        command="python3 -B - <<'QF_CLOUD_NODE'\nimport base64,lzma\nexec(compile(lzma.decompress(base64.b85decode("+repr(compressed)+")),\"release-node.py\",\"exec\"))\nQF_CLOUD_NODE\n"
+        content=command
+        if len(content.encode('utf-8'))>24576:raise RuntimeError('Cloud command exceeds 24 KiB UTF-8 boundary')
         if not 1<=seconds<=600:raise RuntimeError('Cloud command timeout is outside release bounds')
         for old in self.directory.glob('invoke-*.json'):
             previous=json.loads(old.read_text())
@@ -91,7 +93,7 @@ class CloudNodeTransport:
         self.save(path,record)
         try:
             reply=self.rpc('RunCommand',{'RegionId':'us-east-1','InstanceId.1':binding['instance'],'Type':'RunShellScript',
-                'CommandContent':content,'ContentEncoding':'Base64','KeepCommand':'false','Timeout':str(seconds),'Name':record['commandName']})
+                'CommandContent':content,'ContentEncoding':'PlainText','KeepCommand':'false','Timeout':str(seconds),'Name':record['commandName']})
             invocation=reply['InvokeId']
             if not isinstance(invocation,str) or not invocation:raise ValueError('Missing invocation')
             record.update(InvokeId=invocation,status='SUBMITTED');self.save(path,record)
