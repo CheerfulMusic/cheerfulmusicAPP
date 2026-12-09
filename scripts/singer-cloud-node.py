@@ -70,14 +70,83 @@ class CloudNodeTransport:
                 action=ast.literal_eval(item.value)
         return dict(owner=release.owner,node=node,instance=release.nodes[node]['instance'],candidate=release.commit,
             action=action,planSha256=release.sha,sourceSha256=hashlib.sha256(source.encode()).hexdigest())
-    def run_node(self,node,source,seconds):
+    @staticmethod
+    def command(source):
+        compressed=base64.b85encode(lzma.compress(source.encode(),preset=9)).decode('ascii')
+        return "python3 -B - <<'QF_CLOUD_NODE'\nimport base64,lzma\nexec(compile(lzma.decompress(base64.b85decode("+repr(compressed)+")),\"release-node.py\",\"exec\"))\nQF_CLOUD_NODE\n"
+    def staged_node(self,node,source,seconds,binding):
+        compressed=base64.b85encode(lzma.compress(source.encode(),preset=9)).decode('ascii')
+        pieces=[compressed[i:i+9000] for i in range(0,len(compressed),9000)]
+        digests=[hashlib.sha256(piece.encode('ascii')).hexdigest() for piece in pieces]
+        stage='/data/qf-release-staging/'+binding['candidate']+'/google-link-'+binding['owner']
+        # All filesystem work remains inside the existing root-only owner stage.
+        common="""import os,stat,hashlib,json,tempfile,base64,lzma
+from pathlib import Path
+STAGE=Path(%r)
+SOURCE_SHA=%r
+PART_DIGESTS=%r
+def private_dir(path,create=False):
+    if create:
+        try:path.mkdir(mode=0o700)
+        except FileExistsError:pass
+    info=path.lstat()
+    assert stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode & 0o077, 'Unsafe cloud packet directory'
+    assert path.resolve()==path, 'Cloud packet path is redirected'
+def read_part(path):
+    fd=os.open(str(path),os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,'rb') as stream:
+        info=os.fstat(stream.fileno())
+        assert stat.S_ISREG(info.st_mode) and info.st_uid==0 and not info.st_mode & 0o077, 'Unsafe cloud packet part'
+        return stream.read()
+assert os.geteuid()==0, 'Cloud packet staging requires root'
+private_dir(STAGE)
+PACKETS=STAGE/'cloud-packets'
+private_dir(PACKETS,True)
+PACKET=PACKETS/SOURCE_SHA
+private_dir(PACKET,True)
+"""%(stage,binding['sourceSha256'],digests)
+        for index,piece in enumerate(pieces):
+            writer="ACTION='cloud-stage'\n"+common+"""
+INDEX=%r
+PAYLOAD=%r
+part=PACKET/('part'+str(INDEX))
+expected=PART_DIGESTS[INDEX]
+assert hashlib.sha256(PAYLOAD.encode('ascii')).hexdigest()==expected, 'Cloud part payload differs'
+if part.exists() or part.is_symlink():
+    assert hashlib.sha256(read_part(part)).hexdigest()==expected, 'Existing cloud part differs'
+else:
+    fd,temporary=tempfile.mkstemp(dir=str(PACKET),prefix='.part-')
+    try:
+        with os.fdopen(fd,'wb') as stream:
+            stream.write(PAYLOAD.encode('ascii'));stream.flush();os.fsync(stream.fileno())
+        os.replace(temporary,str(part))
+    finally:
+        if os.path.exists(temporary):os.unlink(temporary)
+assert hashlib.sha256(read_part(part)).hexdigest()==expected, 'Cloud part write differs'
+print(json.dumps(dict(node=%r,owner=%r,commit=%r,phase='cloud-stage',sourceSha256=SOURCE_SHA,part=INDEX)))
+"""%(index,piece,node,binding['owner'],binding['candidate'])
+            receipt=self.run_node(node,writer,60,_original_sha=binding['sourceSha256'])
+            if receipt.get('sourceSha256')!=binding['sourceSha256'] or receipt.get('part')!=index:
+                raise self.uncertain('Cloud staging receipt payload mismatch')
+        stub=(('ACTION='+repr(binding['action'])+'\n') if binding['action'] is not None else '')+common+"""
+parts=[read_part(PACKET/('part'+str(index))) for index in range(len(PART_DIGESTS))]
+assert all(hashlib.sha256(piece).hexdigest()==digest for piece,digest in zip(parts,PART_DIGESTS)), 'Cloud part digest differs'
+encoded=b''.join(parts)
+assert hashlib.sha256(encoded).hexdigest()==%r, 'Cloud compressed payload differs'
+source=lzma.decompress(base64.b85decode(encoded))
+assert hashlib.sha256(source).hexdigest()==SOURCE_SHA, 'Cloud source digest differs'
+exec(compile(source,'release-node.py','exec'))
+"""%hashlib.sha256(compressed.encode('ascii')).hexdigest()
+        return self.run_node(node,stub,seconds,_original_sha=binding['sourceSha256'])
+    def run_node(self,node,source,seconds,*,_original_sha=None):
         self.release.safe()
         binding=self.binding(node,source)
-        compressed=base64.b85encode(lzma.compress(source.encode(),preset=9)).decode('ascii')
-        command="python3 -B - <<'QF_CLOUD_NODE'\nimport base64,lzma\nexec(compile(lzma.decompress(base64.b85decode("+repr(compressed)+")),\"release-node.py\",\"exec\"))\nQF_CLOUD_NODE\n"
-        content=command
-        if len(content.encode('utf-8'))>24576:raise RuntimeError('Cloud command exceeds 24 KiB UTF-8 boundary')
         if not 1<=seconds<=600:raise RuntimeError('Cloud command timeout is outside release bounds')
+        if _original_sha is not None:binding['originalSourceSha256']=_original_sha
+        command=self.command(source);content=command
+        if len(base64.b64encode(command.encode('utf-8')))>24576:
+            if _original_sha is not None:raise RuntimeError('Cloud staging command exceeds 24 KiB encoded boundary')
+            return self.staged_node(node,source,seconds,binding)
         for old in self.directory.glob('invoke-*.json'):
             previous=json.loads(old.read_text())
             if all(previous.get(k)==binding[k] for k in ('owner','node','candidate')) and previous.get('status') not in ('RECEIPT_CONFIRMED','KNOWN_FAILED'):
@@ -97,7 +166,11 @@ class CloudNodeTransport:
             invocation=reply['InvokeId']
             if not isinstance(invocation,str) or not invocation:raise ValueError('Missing invocation')
             record.update(InvokeId=invocation,status='SUBMITTED');self.save(path,record)
-        except Exception:
+        except Exception as error:
+            record['submissionErrorType']=type(error).__name__[:80]
+            code=re.fullmatch(r'RunCommand HTTP [0-9]{3} ([A-Za-z0-9._-]{1,160})',str(error))
+            if code:record['submissionErrorCode']=code.group(1)
+            self.save(path,record)
             raise self.uncertain('Cloud command submission unconfirmed; inspect '+path.name) from None
         return self.poll(path,seconds+30)
     def poll(self,path,seconds=630):
