@@ -14,6 +14,8 @@
 
 ## 正式环境单邮箱灰度
 
+在预发和获准变更的正式环境中，逐个核对实际发码的自建与 Cloud Logto 实例。备份邮件连接器和现有自定义邮件模板，将 `Register`、`SignIn`、`ForgotPassword` 和 `Generic` 的连接器默认文案更新为英文。使用管理凭据将 [英文验证码模板](email-code-templates.json) 提交给 `PUT /api/email-templates`。用 `GET /api/email-templates` 检查这些用途已有的其他语言模板，将对应主题和正文同步为英文，覆盖托管登录及仍在进行的旧会话。使用受控收件箱从 `/` 和 `/zh/` 分别验收注册、验证码登录和密码重置，并按已启用的账号关联和迁移入口验收收件与验码。 [Logto 邮件模板 API](https://openapi.logto.io/operation/operation-replaceemailtemplates)
+
 邮件和 Google 连接器分开配置和启用。使用 [本地配置生成器](render-canary-connector.py) 生成 Logto 1.45.0 控制台所需的配置。使用 `directmail-smtp --identity <杭州已验证的 login.cheerfulmusic.com 发件地址>` 或 `google --identity <站点现用 OAuth Client ID>`，均需传入仓库外的 `--secret-file` 和私有目录中的 `--output`。生成器只创建权限为 `0600` 的新文件。DirectMail 使用杭州端点的 465 端口及 TLS，包含此版本要求的 Register、SignIn、ForgotPassword 和 Generic 四种模板；邮箱灰度只对获准收件人发送。Google 复用站点客户端，先确认连接器实例 ID 和实际采用的回调流程。 [SMTP 连接器规范](https://docs.logto.io/integrations/smtp) · [Google 连接器规范](https://docs.logto.io/integrations/google)
 
 | 材料 | 交接方式 |

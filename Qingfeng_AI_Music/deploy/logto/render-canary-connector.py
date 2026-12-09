@@ -10,10 +10,10 @@ import re
 
 def smtp(host, sender, secret):
     subjects = {
-        "Register": "Cheerful Music 注册验证码",
-        "SignIn": "Cheerful Music 登录验证码",
-        "ForgotPassword": "Cheerful Music 密码重置验证码",
-        "Generic": "Cheerful Music 验证码",
+        "Register": "Your Cheerful Music verification code",
+        "SignIn": "Your Cheerful Music sign-in code",
+        "ForgotPassword": "Your Cheerful Music password reset code",
+        "Generic": "Your Cheerful Music verification code",
     }
     return {
         "host": host,
@@ -34,7 +34,7 @@ def smtp(host, sender, secret):
                 "usageType": usage,
                 "contentType": "text/plain",
                 "subject": subject,
-                "content": "你的 Cheerful Music 验证码为 {{code}}。请勿向他人提供此验证码。",
+                "content": "Your Cheerful Music verification code is {{code}}. Do not share this code with anyone.",
             }
             for usage, subject in subjects.items()
         ],
