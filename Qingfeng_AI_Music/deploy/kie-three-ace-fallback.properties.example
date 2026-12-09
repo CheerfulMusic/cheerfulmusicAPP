@@ -1,0 +1,14 @@
+# All API roles and music workers must use the same intake policy.
+qingfeng.generation.provider=kie-suno
+qingfeng.generation.kie-first-overflow-enabled=true
+qingfeng.generation.kie-first-overflow-intake-enabled=true
+qingfeng.usage.music.permits-enabled=false
+qingfeng.generation.kie-max-in-flight-per-account=100
+qingfeng.generation.ace-max-in-flight=5
+qingfeng.generation.max-in-flight=305
+qingfeng.providers.kie.music.primary.accept-new=true
+qingfeng.providers.kie.music.accounts.b.accept-new=true
+qingfeng.providers.kie.music.accounts.c.accept-new=true
+qingfeng.providers.kie.rate-limit.creates-per-ten-seconds=38
+# Existing keys stay in private server configuration. Keep accepted tasks bound
+# to their original provider; ambiguous submission results never fail over.

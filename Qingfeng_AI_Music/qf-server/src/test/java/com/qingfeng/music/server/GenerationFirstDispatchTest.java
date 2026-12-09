@@ -24,6 +24,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -134,6 +136,113 @@ class GenerationFirstDispatchTest {
         verify(execution,never()).failed(anyString(),anyString(),anyString(),any());
         verify(execution,never()).deferUnaccepted(anyString(),anyString(),anyString(),any(),any());
         verify(ace,never()).submit(any(),anyString()); // The next normal claim enforces the ACE cap.
+    }
+
+    @ParameterizedTest @ValueSource(strings={"PROVIDER_AUTH_FAILED","PROVIDER_BALANCE_LOW","PROVIDER_ENDPOINT_UNAVAILABLE","PROVIDER_RATE_LIMITED"})
+    void explicitAvailabilityRejectionIsJournaledBeforeRerouting(String code) {
+        prepareFailure(new MusicProvider.Rejected(code));
+        runFailure();
+        var order=inOrder(execution);
+        order.verify(execution).finishAttempt("attempt","REJECTED",code,NOW);
+        order.verify(execution).fallbackUnaccepted("task","lease","attempt",NOW);
+        verify(execution,never()).deferUnaccepted(anyString(),anyString(),anyString(),any(),any());
+        verify(execution,never()).failed(anyString(),anyString(),anyString(),any());
+        verify(ace,never()).submit(any(),anyString());
+    }
+
+    @Test void provenUnsentCooldownCanTryTheRemainingKieAccounts() {
+        prepareFailure(new MusicProvider.NotSubmitted("PROVIDER_COOLDOWN"));
+        runFailure();
+        var order=inOrder(execution);
+        order.verify(execution).finishAttempt("attempt","NOT_SENT","PROVIDER_COOLDOWN",NOW);
+        order.verify(execution).fallbackUnaccepted("task","lease","attempt",NOW);
+    }
+
+    @ParameterizedTest @ValueSource(strings={"PROVIDER_INPUT_REJECTED","PROVIDER_REJECTED"})
+    void rejectedInputNeverHopsAccounts(String code) {
+        prepareFailure(new MusicProvider.Rejected(code));
+        runFailure();
+        verify(execution,never()).fallbackUnaccepted(anyString(),anyString(),anyString(),any());
+    }
+
+    @Test void localDispatchFailureDoesNotHopAccounts() {
+        prepareFailure(new MusicProvider.NotSubmitted("PROVIDER_DISPATCH_UNAVAILABLE"));
+        runFailure();
+        verify(execution,never()).fallbackUnaccepted(anyString(),anyString(),anyString(),any());
+    }
+
+    @Test void rejectionDuringPreparationDoesNotHopAccounts() {
+        prepareFailure(new MusicProvider.Rejected("PROVIDER_BALANCE_LOW"));
+        doThrow(new MusicProvider.Rejected("PROVIDER_AUTH_FAILED")).when(second).validate(any());
+        runFailure();
+        verify(execution,never()).startSubmission(anyString(),anyString(),any());
+        verify(execution,never()).fallbackUnaccepted(anyString(),anyString(),anyString(),any());
+    }
+
+    @ParameterizedTest @ValueSource(strings={"reference","edit","vocal"})
+    void unsupportedRequestsKeepTheirOriginalProvider(String mode) {
+        prepareFailure(new MusicProvider.Rejected("PROVIDER_BALANCE_LOW"));
+        var clips=mock(com.qingfeng.music.generation.application.AudioReferenceClips.class);
+        var edits=mock(com.qingfeng.music.generation.application.SectionEditRepository.class);
+        var settings=mock(MusicSettings.class);
+        if(mode.equals("reference")) {
+            var clip=new com.qingfeng.music.generation.application.AudioReferenceClips.Clip("private-key",0.5);
+            when(clips.frozen("task")).thenReturn(Optional.of(clip));
+            when(clips.sign(clip)).thenReturn(java.net.URI.create("https://example.invalid/reference"));
+            when(second.submitWithReference(any(),anyString(),any(),anyDouble())).thenThrow(new MusicProvider.Rejected("PROVIDER_BALANCE_LOW"));
+        } else {
+            var edit=new com.qingfeng.music.generation.application.SectionEditRepository.Edit("task","asset","source","audio",0,1,2,0,1,"new lyrics","hash");
+            when(edits.edit("task")).thenReturn(Optional.of(edit));
+            when(second.replace(any(),any(),anyString())).thenThrow(new MusicProvider.Rejected("PROVIDER_BALANCE_LOW"));
+        }
+        var task=new Task("task","work","revision",1,"request","title","lyrics","folk",
+            mode.equals("vocal")?MusicAccounts.vocalQueue("kie-suno:b"):"kie-suno:b",GenerationStatus.QUEUED,NOW);
+        if(mode.equals("vocal")) {
+            var direction=mock(MusicSettings.Direction.class);
+            when(direction.style()).thenReturn("folk");
+            when(direction.negativeTags()).thenReturn("");
+            when(direction.vocalAdjustment()).thenReturn(MusicProvider.VocalAdjustment.HIGHER);
+            when(settings.frozen("work","task")).thenReturn(Optional.of(direction));
+            when(execution.claim(eq(task.provider()),anyString(),any(),any(),eq(ExecutionRepository.Phase.SUBMIT),anyInt()))
+                .thenReturn(Optional.of(new ExecutionRepository.Execution(task,null,null,0,0,0,"lease")));
+        }
+        try(var worker=new GenerationWorker(execution,primary(true),null,null,CLOCK,Duration.ofMinutes(2),1)
+                .withAudioReferences(clips).withSectionEdits(edits).withSettings(settings)) {
+            if(mode.equals("vocal")) worker.runVocalAdjustment(ExecutionRepository.Phase.SUBMIT);
+            else worker.runOnce(ExecutionRepository.Phase.SUBMIT);
+        }
+        verify(execution,never()).fallbackUnaccepted(anyString(),anyString(),anyString(),any());
+        if(mode.equals("reference")) verify(second).submitWithReference(any(),eq("task"),any(),anyDouble());
+        else verify(second).replace(any(),any(),eq("task"));
+        verify(ace,never()).submit(any(),anyString());
+    }
+
+    @Test void theFourthAccountCanSubmitAfterThreeRejectedAttemptsWereClearedByRerouting() {
+        var task=new Task("task","work","revision",1,"request","title","lyrics","folk",MusicAccounts.ACE,GenerationStatus.QUEUED,NOW);
+        when(execution.claim(eq(MusicAccounts.ACE),anyString(),any(),any(),eq(ExecutionRepository.Phase.SUBMIT),anyInt()))
+            .thenReturn(Optional.of(new ExecutionRepository.Execution(task,null,null,3,0,0,"lease")));
+        when(execution.startSubmission("task","lease",NOW)).thenReturn(true);
+        when(ace.submit(any(),eq("task"))).thenReturn(new MusicProvider.Submission("external"));
+        runFailure();
+        verify(ace).submit(any(),eq("task"));
+        verify(execution).accepted("task","external",NOW,NOW.plusSeconds(10));
+        verify(execution,never()).failed(anyString(),anyString(),anyString(),any());
+    }
+
+    private void prepareFailure(RuntimeException failure) {
+        var task=new Task("task","work","revision",1,"request","title","lyrics","folk","kie-suno:b",GenerationStatus.QUEUED,NOW);
+        when(execution.claimUnassigned(anySet(),anyString(),any(),any()))
+            .thenReturn(Optional.of(new ExecutionRepository.Execution(task,null,null,0,0,0,"lease")));
+        when(execution.startSubmission("task","lease",NOW)).thenReturn(true);
+        when(execution.attempt("task","SUBMIT",NOW)).thenReturn("attempt");
+        when(second.submit(any(),eq("task"))).thenThrow(failure);
+        when(execution.fallbackUnaccepted("task","lease","attempt",NOW)).thenReturn(true);
+    }
+
+    private void runFailure() {
+        try(var worker=new GenerationWorker(execution,primary(true),null,null,CLOCK,Duration.ofMinutes(2),1)) {
+            assertTrue(worker.runOnce(ExecutionRepository.Phase.SUBMIT));
+        }
     }
 
     @Test void anUncertainConnectionResultNeverSwitchesProvider() {

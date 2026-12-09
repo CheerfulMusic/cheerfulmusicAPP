@@ -127,10 +127,12 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
                 accepted.merge(account,load.accepted(),Integer::sum);
             }
 
-            String account = selectAccount(eligible,occupied,accepted,candidates.get(0).hashCode());
-            if (account == null) return Optional.empty();
             Instant leaseEnd = claimedAt.plus(Duration.between(now,until));
             for (String id : candidates) {
+                var eligibleForTask = new HashSet<>(eligible);
+                eligibleForTask.removeAll(mapper.triedKieAccounts(id));
+                String account = selectAccount(eligibleForTask,occupied,accepted,id.hashCode());
+                if (account == null) continue;
                 if (mapper.bindUnassigned(id,MusicAccounts.UNASSIGNED,account,token,claimedAt,leaseEnd) == 1)
                     return Optional.of(claimed(id,token,claimedAt));
             }
@@ -154,8 +156,8 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         }
         if (selected != null) return selected;
         if (eligible.contains(MusicAccounts.ACE) && occupied.getOrDefault(MusicAccounts.ACE,0)<firstDispatch.aceLimit()
-                && (kie.stream().noneMatch(eligible::contains) || kie.stream().allMatch(account -> eligible.contains(account)
-                        && accepted.getOrDefault(account,0)>=firstDispatch.kieLimit()))) return MusicAccounts.ACE;
+                && kie.stream().allMatch(account -> !eligible.contains(account)
+                        || accepted.getOrDefault(account,0)>=firstDispatch.kieLimit())) return MusicAccounts.ACE;
         return null;
     }
 
@@ -226,8 +228,18 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         return transition(Stage.SUBMIT, task, token, next, () -> mapper.deferUnaccepted(task,token,code,now,next));
     }
     public boolean fallbackUnaccepted(String task,String token,String attempt,Instant now) {
-        return firstDispatch!=null && firstDispatch.aceLimit()>0
-            && transition(Stage.SUBMIT,task,token+":ace",now,()->mapper.fallbackUnaccepted(task,token,attempt,now));
+        if (firstDispatch==null) return false;
+        var transaction = claimTransactions!=null ? claimTransactions : transactions;
+        if (transaction==null) throw new IllegalStateException("供应商切换必须配置事务");
+        return Boolean.TRUE.equals(transaction.execute(tx -> {
+            String previous = mapper.lockFallbackProvider(task,token,now);
+            if (previous==null || previous.length()>64 || !firstDispatch.kieQueues().contains(previous)
+                    || !previous.equals(MusicAccounts.musicQueue(previous))) return false;
+            if (mapper.fallbackUnaccepted(task,token,attempt,now)!=1) return false;
+            mapper.markKieRejected(UUID.randomUUID().toString(),task,previous,now);
+            events.schedule(Stage.SUBMIT,task,attempt+":kie-requeue",now);
+            return true;
+        }));
     }
     public void accepted(String task,String external,Instant now,Instant next) {
         if (transition(Stage.QUERY, task, "accepted", next, () -> mapper.accepted(task,external,now,next))) return;
@@ -342,6 +354,11 @@ public final class MyBatisExecutionRepository implements ExecutionRepository {
         return transition(Stage.ARCHIVE, task, "retry-" + now, now, () -> mapper.retry(work,task,now));
     }
     public boolean closeChecking(String work,String task,Instant now){return mapper.closeChecking(work,task,now,now.minusSeconds(CHECKING_GRACE_SECONDS))==1;}
-    public String attempt(String task,String phase,Instant now) { String id=UUID.randomUUID().toString();mapper.attempt(id,task,phase,now);return id; }
+    public String attempt(String task,String phase,Instant now) {
+        String id=UUID.randomUUID().toString();
+        Instant startedAt=firstDispatch!=null && "SUBMIT".equals(phase) ? mapper.databaseNow() : now;
+        mapper.attempt(id,task,phase,startedAt);
+        return id;
+    }
     public void finishAttempt(String id,String outcome,String code,Instant now) { mapper.finish(id,outcome,code,now); }
 }

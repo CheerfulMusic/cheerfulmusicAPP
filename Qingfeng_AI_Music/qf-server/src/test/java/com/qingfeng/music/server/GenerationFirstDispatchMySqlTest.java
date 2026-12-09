@@ -46,6 +46,7 @@ class GenerationFirstDispatchMySqlTest {
     private MyBatisExecutionRepository repository;
     private String database;
     private String grantee;
+    private ExecutionMapper restrictedMapper;
 
     @BeforeAll void establishDisposableFixture() throws Exception {
         String expectedUuid = System.getenv("QF_KIE_FIRST_MYSQL_TEST_UUID");
@@ -89,6 +90,8 @@ class GenerationFirstDispatchMySqlTest {
                 ended_at TIMESTAMP(6), INDEX idx_attempt_task(task_id,started_at)
             ) ENGINE=InnoDB
             """);
+        fixture.execute("CREATE TABLE generation_audio_reference (task_id VARCHAR(36) PRIMARY KEY) ENGINE=InnoDB");
+        fixture.execute("CREATE TABLE section_edit (task_id VARCHAR(36) PRIMARY KEY) ENGINE=InnoDB");
         String username = "qfk_" + suffix.substring(0,16);
         String password = UUID.randomUUID().toString();
         String user = "'" + username + "'@'127.0.0.1'";
@@ -98,6 +101,8 @@ class GenerationFirstDispatchMySqlTest {
             server.execute("GRANT SELECT,INSERT,UPDATE ON " + database + "." + table + " TO " + grantee);
         }
 
+        for(String table:List.of("generation_audio_reference","section_edit"))
+            server.execute("GRANT SELECT ON " + database + "." + table + " TO " + grantee);
         var source = new DriverManagerDataSource(base+database+options,username,password);
         restricted = new JdbcTemplate(source);
         var mybatis = new Configuration();
@@ -107,6 +112,7 @@ class GenerationFirstDispatchMySqlTest {
         factory.setDataSource(source);
         factory.setConfiguration(mybatis);
         var mapper = new SqlSessionTemplate(factory.getObject()).getMapper(ExecutionMapper.class);
+        restrictedMapper=mapper;
         repository = new MyBatisExecutionRepository(mapper)
                 .withCredits(restricted,new TransactionTemplate(new DataSourceTransactionManager(source)),null)
                 .withFirstDispatch(new MusicAccounts.FirstDispatch(KIE_ACCOUNTS,KIE_FIXTURE_LIMIT,ACE_FIXTURE_LIMIT));
@@ -121,6 +127,8 @@ class GenerationFirstDispatchMySqlTest {
     }
 
     @BeforeEach void clearOwnTables() {
+        fixture.execute("DELETE FROM generation_audio_reference");
+        fixture.execute("DELETE FROM section_edit");
         fixture.execute("DELETE FROM generation_attempt");
         fixture.execute("DELETE FROM generation_task");
         fixture.execute("DELETE FROM generation_worker_lock");
@@ -182,7 +190,8 @@ class GenerationFirstDispatchMySqlTest {
         accepted(B,2);
         accepted(C,2);
         queued(MusicAccounts.UNASSIGNED);
-        assertTrue(claimUnassigned(Set.of(KIE,B,MusicAccounts.ACE)).isEmpty());
+        assertEquals(MusicAccounts.ACE,claimUnassigned(Set.of(KIE,B,MusicAccounts.ACE)).orElseThrow().task().provider());
+        queued(MusicAccounts.UNASSIGNED);
         fixture.update("UPDATE generation_task SET last_error_code='QUERY_RETRY' WHERE provider=? AND status='RUNNING'",C);
         assertTrue(claimUnassigned(ELIGIBLE).isEmpty(),"Failed queries cannot be used as proof of saturation");
         String legacy = queued(B);
@@ -213,17 +222,83 @@ class GenerationFirstDispatchMySqlTest {
         assertFalse(repository.fallbackUnaccepted(id,"wrong-owner",attempt,actualTime()));
         assertTrue(repository.fallbackUnaccepted(id,"source",attempt,actualTime()));
         assertFalse(repository.fallbackUnaccepted(id,"source",attempt,actualTime()));
-        assertEquals(MusicAccounts.ACE,fixture.queryForObject("SELECT provider FROM generation_task WHERE id=?",String.class,id));
+        assertEquals(MusicAccounts.UNASSIGNED,fixture.queryForObject("SELECT provider FROM generation_task WHERE id=?",String.class,id));
         assertEquals(1,fixture.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND outcome='NOT_SENT'",Integer.class,id));
         accepted(MusicAccounts.ACE,ACE_FIXTURE_LIMIT);
-        assertTrue(repository.claim(MusicAccounts.ACE,"full",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,ACE_FIXTURE_LIMIT).isEmpty());
+        assertTrue(claimUnassigned(Set.of(MusicAccounts.ACE)).isEmpty());
         fixture.update("UPDATE generation_task SET status='SUCCEEDED' WHERE provider=? AND status='RUNNING'",MusicAccounts.ACE);
-        var fallback=repository.claim(MusicAccounts.ACE,"next",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,ACE_FIXTURE_LIMIT).orElseThrow();
+        var fallback=claimUnassigned(Set.of(MusicAccounts.ACE)).orElseThrow();
         assertEquals(id,fallback.task().id());
-        assertTrue(repository.startSubmission(id,"next",PROCESS_CLOCK));
+        assertTrue(repository.startSubmission(id,fallback.leaseToken(),PROCESS_CLOCK));
         repository.accepted(id,"ace-receipt",actualTime(),actualTime());
-        assertFalse(repository.fallbackUnaccepted(id,"next",attempt,actualTime()));
+        assertFalse(repository.fallbackUnaccepted(id,fallback.leaseToken(),attempt,actualTime()));
         assertEquals("ace-receipt",fixture.queryForObject("SELECT provider_task_id FROM generation_task WHERE id=?",String.class,id));
+    }
+
+    @Test void threeProvenRejectedAccountsSurviveRestartThenTheSameTaskCanUseAce() {
+        String id=queued(MusicAccounts.UNASSIGNED);
+        var tried=new java.util.HashSet<String>();
+        for(int index=0;index<3;index++) {
+            var task=claimUnassigned(ELIGIBLE).orElseThrow();
+            assertEquals(id,task.task().id());
+            assertTrue(KIE_ACCOUNTS.contains(task.task().provider()));
+            assertTrue(tried.add(task.task().provider()),"A rejected account must not be retried for this task");
+            assertTrue(repository.startSubmission(id,task.leaseToken(),PROCESS_CLOCK));
+            String attempt=repository.attempt(id,"SUBMIT",actualTime());
+            repository.finishAttempt(attempt,index==1?"NOT_SENT":"REJECTED",index==1?"PROVIDER_CONNECT_FAILED":"PROVIDER_AUTH_FAILED",actualTime());
+            assertTrue(repository.fallbackUnaccepted(id,task.leaseToken(),attempt,actualTime()));
+            assertEquals(MusicAccounts.UNASSIGNED,fixture.queryForObject("SELECT provider FROM generation_task WHERE id=?",String.class,id));
+            assertNull(fixture.queryForObject("SELECT last_error_code FROM generation_task WHERE id=?",String.class,id));
+            repository=new MyBatisExecutionRepository(restrictedMapper)
+                .withCredits(restricted,new TransactionTemplate(new DataSourceTransactionManager(restricted.getDataSource())),null)
+                .withFirstDispatch(new MusicAccounts.FirstDispatch(KIE_ACCOUNTS,KIE_FIXTURE_LIMIT,ACE_FIXTURE_LIMIT));
+        }
+        accepted(MusicAccounts.ACE,ACE_FIXTURE_LIMIT);
+        assertTrue(claimUnassigned(ELIGIBLE).isEmpty(),"ACE must honor its own five-slot cap");
+        fixture.update("UPDATE generation_task SET status='SUCCEEDED' WHERE provider=? AND status='RUNNING'",MusicAccounts.ACE);
+        var ace=claimUnassigned(ELIGIBLE).orElseThrow();
+        assertEquals(id,ace.task().id());assertEquals(MusicAccounts.ACE,ace.task().provider());
+        assertNull(ace.task().errorCode(),"The fourth dispatch must not trip the three-attempt preparation guard");
+        assertTrue(repository.startSubmission(id,ace.leaseToken(),PROCESS_CLOCK));
+        repository.accepted(id,"one-ace-receipt",actualTime(),actualTime());
+        assertEquals(3,fixture.queryForObject("SELECT COUNT(DISTINCT error_code) FROM generation_attempt WHERE task_id=? AND phase='KIE_REJECTED' AND outcome='COMPLETED'",Integer.class,id));
+        assertEquals(3,fixture.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND phase='SUBMIT'",Integer.class,id));
+    }
+
+    @Test void unknownOrStaleProofCannotAuthorizeAnotherAccount() {
+        String id=queued(KIE);var task=repository.claim(KIE,"owned",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,2).orElseThrow();
+        assertTrue(repository.startSubmission(id,"owned",PROCESS_CLOCK));
+        String stale=repository.attempt(id,"SUBMIT",actualTime());
+        repository.finishAttempt(stale,"REJECTED","PROVIDER_AUTH_FAILED",actualTime());
+        fixture.update("UPDATE generation_task SET updated_at=TIMESTAMPADD(SECOND,1,updated_at) WHERE id=?",id);
+        assertFalse(repository.fallbackUnaccepted(id,"owned",stale,actualTime()));
+        fixture.update("UPDATE generation_task SET updated_at=TIMESTAMPADD(SECOND,-1,updated_at) WHERE id=?",id);
+        repository.finishAttempt(stale,"UNKNOWN","SUBMISSION_UNKNOWN",actualTime());
+        assertFalse(repository.fallbackUnaccepted(id,"owned",stale,actualTime()));
+        assertEquals(0,fixture.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND phase='KIE_REJECTED'",Integer.class,id));
+    }
+
+    @Test void markerInsertFailureRollsBackTaskReassignment() {
+        String id=queued(KIE);repository.claim(KIE,"owned",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,2).orElseThrow();
+        assertTrue(repository.startSubmission(id,"owned",PROCESS_CLOCK));
+        String attempt=repository.attempt(id,"SUBMIT",actualTime());repository.finishAttempt(attempt,"REJECTED","PROVIDER_AUTH_FAILED",actualTime());
+        server.execute("REVOKE INSERT ON "+database+".generation_attempt FROM "+grantee);
+        try {
+            assertThrows(DataAccessException.class,()->repository.fallbackUnaccepted(id,"owned",attempt,actualTime()));
+            assertEquals(KIE,fixture.queryForObject("SELECT provider FROM generation_task WHERE id=?",String.class,id));
+            assertEquals("SUBMITTING",fixture.queryForObject("SELECT status FROM generation_task WHERE id=?",String.class,id));
+            assertEquals(0,fixture.queryForObject("SELECT COUNT(*) FROM generation_attempt WHERE task_id=? AND phase='KIE_REJECTED'",Integer.class,id));
+        } finally {server.execute("GRANT INSERT ON "+database+".generation_attempt TO "+grantee);}
+    }
+
+    @Test void referenceAndSectionOperationsCannotBeChangedIntoAceSongs() {
+        for(String table:List.of("generation_audio_reference","section_edit")) {
+            String id=queued(KIE);repository.claim(KIE,"owned",PROCESS_CLOCK,PROCESS_CLOCK.plusSeconds(120),ExecutionRepository.Phase.SUBMIT,2).orElseThrow();
+            assertTrue(repository.startSubmission(id,"owned",PROCESS_CLOCK));fixture.update("INSERT INTO "+table+"(task_id) VALUES(?)",id);
+            String attempt=repository.attempt(id,"SUBMIT",actualTime());repository.finishAttempt(attempt,"REJECTED","PROVIDER_AUTH_FAILED",actualTime());
+            assertFalse(repository.fallbackUnaccepted(id,"owned",attempt,actualTime()));
+            fixture.update("UPDATE generation_task SET status='FAILED' WHERE id=?",id);
+        }
     }
 
     @Test void vocalAndOrdinaryShareTheCapAndAnExpiredLeaseCannotBeRenewedOrStarted() {
