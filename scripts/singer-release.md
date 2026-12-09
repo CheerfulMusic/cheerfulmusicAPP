@@ -16,6 +16,16 @@ python3 scripts/singer-release.py deploy --repo "$REPO" --package "$PKG" --contr
 
 生产发布、暂停、回退和已更新的深圳定时入口共用 origin 上的 refs/heads/ops/singer-production-lock。Git 服务端比较并交换引用，窗口由唯一提交标识。不同控制机发布同一个版本也会争用同一把锁。须在上线前确认两个操作者和 Windows 任务均使用带此锁的入口、账号可创建和按持有者删除该引用，旧执行副本已停用。独立的原生运维命令仍可被有权限的人执行。限制这些命令的日常调用权限，并保留单独的应急权限。
 
+## Windows 发布工具
+
+Cloud Assistant 传输在 Windows 使用 Python 3.13 或更新版本，通过系统 PowerShell 读取真实 DACL，确认日志目录仅允许运行用户、LocalSystem 和本机管理员访问。`mkdir(0o700)` 创建新目录；已有目录权限过宽、目录联接或符号链接仍会拒绝，不自动修改旧目录权限。Linux/macOS 保留原来的 POSIX 权限检查。
+
+凭据程序不再绑定开发者个人电脑路径。设置 `QF_CLOUD_CREDENTIAL_PROVIDER` 为已授权的私有 Python 程序；未设置时读取当前代码库内忽略提交的 `.secrets/release-cloud-provider.py`。程序接受 `provider` 参数，向标准输出返回 UTF-8 JSON，包含非空的 `access_key_id` 与 `access_key_secret`；输出只由子进程捕获，失败不回显程序输出。凭据程序和密钥均不得提交。
+
+TLS 使用系统信任证书并保持主机名/证书验证。需要额外 CA 时使用 Python/OpenSSL 的 `SSL_CERT_FILE` 配置，不再依赖 `/etc/ssl/cert.pem`。发布分级读取 Git 文件与输出 JSON 均固定为 UTF-8，无需修改 Windows 全局编码。
+
+此项兼容调整不更改线上音乐策略：三个 KIE/Suno 账号优先、ACE 故障/容量兜底，已受理任务继续绑定原供应商。`singer-music-route-release.py` 仍是绑定旧基线和文件白名单的专项发布器，不能用来发布任意 main 或绕过摘要与基线核验。
+
 ## 独立发布已验收的候选
 
 主分支继续推进时，可按本次上线授权发布固定的已验收候选。窗口计划记录完整的 `sourceCommit`、`operatorCommit`、`productionCommit` 和 `releaseMode`，并固定制品与回退证据。控制器核对发布代码的原始文件摘要、包内的源码提交和制品合同摘要。

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -131,6 +132,29 @@ class ReleaseStepsTest(unittest.TestCase):
         self.assertEqual(classify('Qingfeng_AI_Music/deploy/logto/login-routing-schema.mysql.sql', ''), 'strict')
         self.assertEqual(classify('Qingfeng_AI_Music/src/main/java/NativeAuthController.java', ''), 'strict')
         self.assertEqual(classify('Qingfeng_AI_Music/src/main/java/LogtoNativeClient.java', ''), 'strict')
+
+    def test_profile_reads_unicode_git_source_with_legacy_process_encoding(self):
+        def git(*args):
+            return subprocess.check_output(['git','-C',str(self.root),*args],encoding='utf-8').strip()
+        git('init','--quiet')
+        git('config','user.name','Release encoding fixture')
+        git('config','user.email','release-encoding@example.test')
+        git('config','commit.gpgsign','false')
+        name='Qingfeng_AI_Music_VUE/src/views/中文🌙.vue'
+        page=self.root/name;page.parent.mkdir(parents=True)
+        page.write_text('<template>冬夜🌙</template>\n',encoding='utf-8')
+        git('add','.');git('commit','--quiet','-m','base')
+        live=git('rev-parse','HEAD')
+        page.write_text('<script setup>const label="冬夜🌙"</script>\n<template>{{ label }}</template>\n',encoding='utf-8')
+        git('add','.');git('commit','--quiet','-m','candidate')
+        candidate=git('rev-parse','HEAD')
+        result=subprocess.run([sys.executable,'-X','utf8=0','-B',str(Path(singer.__file__).with_name('release_profile.py')),
+                               '--repo',str(self.root),'--live',live,'--candidate',candidate],
+                              env=dict(os.environ,PYTHONUTF8='0',PYTHONIOENCODING='ascii'),capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr.decode('utf-8',errors='replace'))
+        report=json.loads(result.stdout.decode('utf-8'))
+        self.assertEqual(report['changedPaths'][name],'standard')
+        self.assertEqual(report['databaseChanges'],[])
 
     def test_fast_phases_preserve_rollback_backup_and_schema_check(self):
         plan = {'releaseMode': 'fast', 'writerGuardMode': 'registered-v87', 'requiresExclusiveDdl': False}

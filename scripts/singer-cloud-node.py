@@ -19,14 +19,23 @@ import urllib.request
 import uuid
 
 HOST='ecs.us-east-1.aliyuncs.com'
-PROVIDER=Path('/Users/itit/Documents/Codex/2026-12-02/https-github-com-cheerfulmusic-cheerfulmusicapp-git/work/aliyun-wb/operate.py')
 TERMINAL={'Success','Failed','Finished','Terminated','Error','Stopped','TimedOut'}
 
 class SignedRpc:
     def __init__(self):self.auth=None
     def __call__(self,action,query):
         if self.auth is None:
-            self.auth=json.loads(subprocess.check_output([sys.executable,str(PROVIDER),'provider']))
+            provider=Path(os.environ.get('QF_CLOUD_CREDENTIAL_PROVIDER') or Path(__file__).resolve().parent.parent/'.secrets/release-cloud-provider.py')
+            try:
+                result=subprocess.run([sys.executable,'-X','utf8','-B',str(provider),'provider'],
+                    capture_output=True,encoding='utf-8',timeout=20,check=True,
+                    **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {}))
+                auth=json.loads(result.stdout)
+                if not all(isinstance(auth.get(k),str) and auth[k].strip() for k in ('access_key_id','access_key_secret')):
+                    raise ValueError('Invalid provider response')
+            except (OSError,subprocess.SubprocessError,ValueError,AttributeError):
+                raise RuntimeError('Configure a valid private QF_CLOUD_CREDENTIAL_PROVIDER') from None
+            self.auth=auth
         encode=lambda values:urllib.parse.urlencode(sorted(values.items()),quote_via=urllib.parse.quote)
         sha=lambda value:hashlib.sha256(value).hexdigest()
         post=action=='RunCommand';body=encode(query).encode('utf-8') if post else b'';query_text='' if post else encode(query)
@@ -39,23 +48,73 @@ class SignedRpc:
         headers['Authorization']='ACS3-HMAC-SHA256 Credential='+self.auth['access_key_id']+',SignedHeaders='+names+',Signature='+signature
         req=urllib.request.Request('https://'+HOST+'/?'+query_text,data=body if post else None,headers=headers)
         try:
-            with urllib.request.urlopen(req,timeout=15,context=ssl.create_default_context(cafile='/etc/ssl/cert.pem')) as response:return json.load(response)
+            with urllib.request.urlopen(req,timeout=15,context=ssl.create_default_context()) as response:return json.load(response)
         except urllib.error.HTTPError as error:
             try:code=json.load(error).get('Code','unknown')
             except Exception:code='unparsed'
             raise RuntimeError(action+' HTTP '+str(error.code)+' '+str(code)) from None
+
+
+# Match the existing Windows fixture's native DACL check. Local administrators
+# are trusted just as root is on POSIX; Python 3.13 mkdir(0o700) grants them access.
+WINDOWS_JOURNAL_ACL = r"""
+$ErrorActionPreference = 'Stop'
+try {
+    $current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $allowed = @($current, 'S-1-5-18', 'S-1-5-32-544')
+    $acl = Get-Acl -LiteralPath $env:QF_CLOUD_JOURNAL_PATH
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin $allowed) { exit 3 }
+    $sd = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $sd.DiscretionaryAcl) { exit 3 }
+    $currentCanAccess = $false
+    foreach ($ace in $sd.DiscretionaryAcl) {
+        if ($ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }
+        $sid = $ace.SecurityIdentifier.Value
+        # CPython 3.13 mkdir(0o700) grants OWNER RIGHTS (OW), not a literal user SID.
+        if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
+            ($sid -notin $allowed -and $sid -ne 'S-1-3-4')) { exit 3 }
+        if (($sid -eq $current -or ($sid -eq 'S-1-3-4' -and $owner -eq $current)) -and $ace.AccessMask -ne 0 -and
+            -not $ace.AceFlags.HasFlag([Security.AccessControl.AceFlags]::InheritOnly)) {
+            $currentCanAccess = $true
+        }
+    }
+    if (-not $currentCanAccess) { exit 3 }
+} catch { exit 4 }
+exit 0
+"""
+
+
+def require_private_journal(path):
+    error='Cloud invocation journal permissions are unsafe'
+    if path.is_symlink() or not path.is_dir():raise RuntimeError(error)
+    if os.name!='nt':
+        if path.stat().st_mode & 0o077:raise RuntimeError(error)
+        return
+    if path.resolve()!=path.absolute():raise RuntimeError(error)
+    executable=Path(os.environ.get('SystemRoot','C:/Windows'))/'System32/WindowsPowerShell/v1.0/powershell.exe'
+    encoded=base64.b64encode(WINDOWS_JOURNAL_ACL.encode('utf-16-le')).decode('ascii')
+    # A PowerShell 7 parent can otherwise load incompatible modules in Windows PowerShell 5.1.
+    environment={k:v for k,v in os.environ.items() if k.upper()!='PSMODULEPATH'}
+    environment['QF_CLOUD_JOURNAL_PATH']=str(path.absolute())
+    try:
+        result=subprocess.run([str(executable),'-NoProfile','-NonInteractive','-EncodedCommand',encoded],
+            env=environment,stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError,subprocess.SubprocessError):raise RuntimeError(error) from None
+    if result.returncode:raise RuntimeError(error)
+
 
 class CloudNodeTransport:
     def __init__(self,release,*,uncertain_type,rpc=None,journal_dir=None):
         self.release=release;self.uncertain=uncertain_type;self.rpc=rpc if rpc is not None else SignedRpc()
         self.directory=Path(journal_dir) if journal_dir is not None else release.path.parent/'cloud-invocations'
         self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
-        if self.directory.is_symlink() or self.directory.stat().st_mode & 0o077:
-            raise RuntimeError('Cloud invocation journal permissions are unsafe')
+        require_private_journal(self.directory)
     def save(self,path,record):
         tmp=path.with_name(path.name+'.'+uuid.uuid4().hex+'.pending')
         try:
-            with os.fdopen(os.open(str(tmp),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as out:
+            with os.fdopen(os.open(str(tmp),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w',encoding='utf-8') as out:
                 json.dump(record,out,sort_keys=True);out.flush();os.fsync(out.fileno())
             os.replace(tmp,path)
         except OSError:
@@ -148,14 +207,14 @@ exec(compile(source,'release-node.py','exec'))
             if _original_sha is not None:raise RuntimeError('Cloud staging command exceeds 24 KiB encoded boundary')
             return self.staged_node(node,source,seconds,binding)
         for old in self.directory.glob('invoke-*.json'):
-            previous=json.loads(old.read_text())
+            previous=json.loads(old.read_text(encoding='utf-8'))
             if all(previous.get(k)==binding[k] for k in ('owner','node','candidate')) and previous.get('status') not in ('RECEIPT_CONFIRMED','KNOWN_FAILED'):
                 raise self.uncertain('An existing Cloud invocation is unresolved; inspect '+old.name)
         ident=uuid.uuid4().hex;path=self.directory/('invoke-'+ident+'.json')
         record=dict(binding,status='SUBMISSION_STARTED',commandName='release-node-'+ident[:20],commandSha256=hashlib.sha256(command.encode()).hexdigest())
         claim=self.directory/('pending-'+hashlib.sha256((binding['owner']+binding['node']+binding['candidate']).encode()).hexdigest()+'.claim')
         try:
-            with os.fdopen(os.open(str(claim),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as out:
+            with os.fdopen(os.open(str(claim),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w',encoding='utf-8') as out:
                 out.write(path.name);out.flush();os.fsync(out.fileno())
         except FileExistsError:raise self.uncertain('A Cloud node command is already pending; reconcile its journal') from None
         record['claim']=claim.name
@@ -176,7 +235,7 @@ exec(compile(source,'release-node.py','exec'))
     def poll(self,path,seconds=630):
         path=Path(path)
         if path.resolve().parent!=self.directory.resolve() or path.is_symlink():raise RuntimeError('Untrusted invocation journal path')
-        record=json.loads(path.read_text());release=self.release
+        record=json.loads(path.read_text(encoding='utf-8'));release=self.release
         if (record.get('owner')!=release.owner or record.get('planSha256')!=release.sha
                 or record.get('candidate')!=release.commit or record.get('node') not in release.nodes
                 or record.get('instance')!=release.nodes[record['node']]['instance'] or not record.get('InvokeId')):
@@ -223,5 +282,5 @@ exec(compile(source,'release-node.py','exec'))
         name=record.get('claim','')
         if not name or Path(name).name!=name:raise self.uncertain('Cloud pending claim metadata differs')
         claim=self.directory/name
-        if claim.is_symlink() or claim.read_text()!=path.name:raise self.uncertain('Cloud pending claim ownership differs')
+        if claim.is_symlink() or claim.read_text(encoding='utf-8')!=path.name:raise self.uncertain('Cloud pending claim ownership differs')
         claim.unlink()

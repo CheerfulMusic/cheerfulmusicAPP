@@ -11,7 +11,7 @@ class SignedRpcTest(unittest.TestCase):
   rpc=cloud.SignedRpc();rpc.auth={'access_key_id':'offline-id','access_key_secret':'offline-secret'}
   params={'RegionId':'us-east-1','CommandContent':'print("中文 + & ?")\n','ContentEncoding':'PlainText'}
   for action,post in [('RunCommand',True),('DescribeInvocationResults',False)]:
-   with self.subTest(action=action),patch.object(cloud.urllib.request,'urlopen',return_value=io.BytesIO(b'{}')) as open_url,patch.object(cloud.ssl,'create_default_context',return_value=None):
+   with self.subTest(action=action),patch.object(cloud.urllib.request,'urlopen',return_value=io.BytesIO(b'{}')) as open_url,patch.object(cloud.ssl,'create_default_context',return_value=None) as tls_context:
     self.assertEqual(rpc(action,params),{})
     request=open_url.call_args.args[0];url=urllib.parse.urlsplit(request.full_url)
     encoded=urllib.parse.urlencode(sorted(params.items()),quote_via=urllib.parse.quote)
@@ -25,6 +25,25 @@ class SignedRpcTest(unittest.TestCase):
     canonical='\n'.join([request.get_method(),'/',url.query,''.join(key+':'+headers[key]+'\n' for key in sorted(headers)),names,hashlib.sha256(body).hexdigest()])
     signature=hmac.new(b'offline-secret',('ACS3-HMAC-SHA256\n'+hashlib.sha256(canonical.encode()).hexdigest()).encode(),hashlib.sha256).hexdigest()
     self.assertEqual(authorization,'ACS3-HMAC-SHA256 Credential=offline-id,SignedHeaders='+names+',Signature='+signature)
+    tls_context.assert_called_once_with()
+
+ def test_private_provider_accepts_utf8_path_and_hides_failed_output(self):
+  with tempfile.TemporaryDirectory() as directory:
+   provider=Path(directory)/'凭据 程序.py'
+   provider.write_text("import json\nprint(json.dumps({'access_key_id':'offline-id','access_key_secret':'offline-secret'}))\n",encoding='utf-8')
+   with patch.dict(os.environ,{'QF_CLOUD_CREDENTIAL_PROVIDER':str(provider)}),patch.object(cloud.urllib.request,'urlopen',return_value=io.BytesIO(b'{}')):
+    rpc=cloud.SignedRpc();self.assertEqual(rpc('DescribeInvocationResults',{}),{})
+    self.assertEqual(rpc.auth['access_key_id'],'offline-id')
+   provider.write_text("import sys\nprint('private-key-from-provider',file=sys.stderr)\nraise SystemExit(2)\n",encoding='utf-8')
+   with patch.dict(os.environ,{'QF_CLOUD_CREDENTIAL_PROVIDER':str(provider)}),patch.object(cloud.urllib.request,'urlopen') as request:
+    with self.assertRaisesRegex(RuntimeError,'QF_CLOUD_CREDENTIAL_PROVIDER') as caught:cloud.SignedRpc()('DescribeInvocationResults',{})
+    self.assertNotIn('private-key-from-provider',str(caught.exception));request.assert_not_called()
+
+ def test_default_tls_context_still_checks_hostname_and_certificate(self):
+  context=cloud.ssl.create_default_context()
+  self.assertTrue(context.check_hostname)
+  self.assertEqual(context.verify_mode,cloud.ssl.CERT_REQUIRED)
+
 class CloudNodeTest(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
@@ -46,6 +65,29 @@ class CloudNodeTest(unittest.TestCase):
   self.assertEqual(query['ContentEncoding'],'PlainText')
   self.assertTrue(query['CommandContent'].startswith("python3 -B - <<'QF_CLOUD_NODE'\n"))
   self.assertLessEqual(len(query['CommandContent'].encode('utf-8')),24576)
+ def test_nonprivate_journal_is_rejected_before_any_cloud_call(self):
+  public=self.root/'public';public.mkdir()
+  if os.name=='nt':
+   executable=Path(os.environ['SystemRoot'])/'System32/icacls.exe'
+   cloud.subprocess.run([str(executable),str(public),'/grant','*S-1-1-0:(OI)(CI)(RX)'],check=True,capture_output=True)
+  else:public.chmod(0o755)
+  rpc=Mock()
+  with self.assertRaisesRegex(RuntimeError,'permissions are unsafe'):
+   cloud.CloudNodeTransport(self.release,uncertain_type=Unknown,rpc=rpc,journal_dir=public)
+  rpc.assert_not_called()
+ def test_redirected_journal_is_rejected_before_any_cloud_call(self):
+  outside=self.root/'outside';outside.mkdir(mode=0o700)
+  redirect=self.root/'redirect'
+  if os.name=='nt':
+   executable=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+   code="New-Item -ItemType Junction -Path $env:QF_TEST_JUNCTION -Target $env:QF_TEST_TARGET -ErrorAction Stop | Out-Null"
+   cloud.subprocess.run([str(executable),'-NoProfile','-NonInteractive','-EncodedCommand',base64.b64encode(code.encode('utf-16-le')).decode('ascii')],
+    check=True,capture_output=True,env=dict(os.environ,QF_TEST_JUNCTION=str(redirect),QF_TEST_TARGET=str(outside)))
+  else:redirect.symlink_to(outside,target_is_directory=True)
+  rpc=Mock()
+  with self.assertRaisesRegex(RuntimeError,'permissions are unsafe'):
+   cloud.CloudNodeTransport(self.release,uncertain_type=Unknown,rpc=rpc,journal_dir=redirect)
+  rpc.assert_not_called()
  def test_submission_loss_blocks_changed_source_and_parameters(self):
   rpc=Mock(side_effect=OSError('private network detail'));t=self.transport(rpc)
   with self.assertRaises(Unknown):t.run_node('B',self.source,120)
@@ -108,6 +150,31 @@ class CloudNodeTest(unittest.TestCase):
     return {'InvokeId':'t-'+str(len(self.commands))}
    return self.reply(output=self.executed[-1])
   return rpc
+ def test_oversize_transport_keeps_exact_payload_order_and_receipts_on_every_platform(self):
+  original="ACTION='resume_intake'\nPAYLOAD="+repr(base64.b64encode(os.urandom(21000)).decode())
+  submitted=[];last=[]
+  def rpc(action,query):
+   if action!='RunCommand':return self.reply(output=json.dumps(last[-1]))
+   self.assertLessEqual(len(base64.b64encode(query['CommandContent'].encode('utf-8'))),24576)
+   source=self.decode_command(query['CommandContent']);values={}
+   for item in ast.parse(source).body:
+    if isinstance(item,ast.Assign) and len(item.targets)==1 and isinstance(item.targets[0],ast.Name):
+     try:values[item.targets[0].id]=ast.literal_eval(item.value)
+     except (ValueError,TypeError):pass
+   submitted.append(values)
+   receipt=dict(self.receipt,phase=values['ACTION'])
+   if values['ACTION']=='cloud-stage':receipt.update(sourceSha256=values['SOURCE_SHA'],part=values['INDEX'])
+   last.append(receipt);return {'InvokeId':'offline-'+str(len(submitted))}
+  self.assertEqual(self.transport(rpc).run_node('B',original,120),self.receipt)
+  self.assertGreaterEqual(len(submitted),3)
+  self.assertTrue(all(row['ACTION']=='cloud-stage' for row in submitted[:-1]))
+  self.assertEqual(submitted[-1]['ACTION'],'resume_intake')
+  self.assertEqual([row['INDEX'] for row in submitted[:-1]],list(range(len(submitted)-1)))
+  payload=''.join(row['PAYLOAD'] for row in submitted[:-1])
+  self.assertEqual(lzma.decompress(base64.b85decode(payload)),original.encode('utf-8'))
+  self.assertTrue(all(row['SOURCE_SHA']==hashlib.sha256(original.encode('utf-8')).hexdigest() for row in submitted))
+  self.assertTrue(all(record['status']=='RECEIPT_CONFIRMED' for record in self.records()))
+ @unittest.skipIf(os.name=='nt','Linux server ownership and O_NOFOLLOW; Windows journal DACL is checked separately')
  def test_oversize_stages_parts_then_verifies_and_executes_exact_source(self):
   original="ACTION='resume_intake'\nPAYLOAD="+repr(base64.b64encode(os.urandom(21000)).decode())+"\nprint("+repr(json.dumps(self.receipt))+")\n"
   rpc=Mock(side_effect=self.staged_rpc(original));t=self.transport(rpc)

@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import time
 
 
@@ -55,7 +56,7 @@ def profile(repo, live, candidate):
             # outside the changed lines.
             for commit in (live, candidate):
                 result = subprocess.run(['git', '-C', str(repo), 'show', commit + ':' + path],
-                                        capture_output=True, text=True)
+                                        capture_output=True, text=True, encoding='utf-8')
                 if result.returncode == 0:
                     patch += result.stdout
         changes[path] = classify_path(path, patch)
@@ -87,4 +88,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8')
     main()
