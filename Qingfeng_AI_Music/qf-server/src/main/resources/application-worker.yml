@@ -13,6 +13,18 @@ qingfeng:
   generation:
     scheduler-enabled: true
   cover:
+    automatic:
+      enabled: true
+      scheduler-enabled: true
+      provider-recovery: true
+      workers: 8
+      archive-workers: 12
+      max-in-flight: 128
+      max-provider-attempts: 4
+      images-per-minute: 40
+      daily-limit: 10000
+      defer-at-daily-limit: true
+      scan-ms: 250
     ai:
       scheduler-enabled: true
   payment:
