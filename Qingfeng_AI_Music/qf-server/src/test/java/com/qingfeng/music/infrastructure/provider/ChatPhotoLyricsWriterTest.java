@@ -13,6 +13,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.text.MessageFormat;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
@@ -49,7 +54,17 @@ class ChatPhotoLyricsWriterTest {
             assertTrue(prompt.contains(PhotoLyricsWriter.DEFAULT_STRUCTURE.instruction()));
             assertTrue(prompt.contains("[Verse] → [Pre-Chorus] → [Chorus] → [Interlude] → [Pre-Chorus] → [Chorus] → [Bridge] → [Chorus]"));
             assertEquals("image_url", initial.at("/messages/1/content/1/type").asText());
-            assertEquals("json_object", initial.at("/response_format/type").asText());
+            assertEquals("BYTEPLUS".equals(provider) ? "json_schema" : "json_object", initial.at("/response_format/type").asText());
+            if ("BYTEPLUS".equals(provider)) {
+                var schema = initial.at("/response_format/json_schema");
+                assertTrue(schema.path("strict").asBoolean());
+                assertEquals("photo_lyrics", schema.path("name").asText());
+                assertFalse(schema.at("/schema/additionalProperties").asBoolean(true));
+                assertEquals(4, schema.at("/schema/required").size());
+                assertEquals(6, schema.at("/schema/properties/plan/required").size());
+                assertFalse(schema.at("/schema/properties/plan/additionalProperties").asBoolean(true));
+                assertEquals("string", schema.at("/schema/properties/photoSummary/type").asText());
+            }
             if ("GEMINI".equals(provider)) {
                 assertFalse(initial.has("enable_thinking"));
                 assertFalse(initial.has("thinking"));
@@ -78,10 +93,125 @@ class ChatPhotoLyricsWriterTest {
                 new LyricsWriter.SectionRepair(WORK, "zh-CN", "", "", draft, Map.of(6, "Bridge"))));
             assertEquals(3, model.calls.size());
             if ("BYTEPLUS".equals(provider)) assertEquals("disabled", model.calls.get(2).at("/thinking/type").asText());
+            if ("BYTEPLUS".equals(provider)) {
+                var schema = model.calls.get(2).at("/response_format/json_schema");
+                assertTrue(schema.path("strict").asBoolean());
+                assertEquals("photo_lyric_sections", schema.path("name").asText());
+                assertEquals(List.of("6"), JSON.convertValue(schema.at("/schema/required"), List.class));
+                assertEquals("string", schema.at("/schema/properties/6/type").asText());
+                assertFalse(schema.at("/schema/additionalProperties").asBoolean(true));
+            }
             var repair = JSON.readTree(model.calls.get(2).at("/messages/1/content").asText());
             assertEquals("海面与沙滩", repair.path("photoSummary").asText());
             assertEquals(REFINED_LYRICS, repair.path("lyrics").asText());
             assertEquals("Bridge", repair.at("/missingSections/6").asText());
+        }
+    }
+
+    @Test
+    void acceptsOneEnclosingJsonFenceWithoutChangingTheLyrics() throws Exception {
+        try (var model = new PhotoModel(new Reply(200, "\uFEFF```json\n" + SONG.content() + "\n```"),
+                new Reply(200, REFINED_LYRICS))) {
+            assertEquals(REFINED_LYRICS, model.writer("BYTEPLUS").write(WORK, "zh-CN", PHOTOS, DIRECTION).lyrics());
+            assertEquals(2, model.calls.size());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"prefix", "trailing", "duplicate", "newline", "array"})
+    void rejectsInvalidInitialJsonWithoutRetryingOrSwitchingProvider(String kind) throws Exception {
+        String privateText = "private-photo-story-should-never-be-logged";
+        String content = switch (kind) {
+            case "prefix" -> privateText + "\n" + SONG.content();
+            case "trailing" -> SONG.content() + "\n" + privateText;
+            case "duplicate" -> "{\"title\":\"" + privateText + "\",\"title\":\"again\"}";
+            case "newline" -> "{\"lyrics\":\"" + privateText + "\nsecond line\"}";
+            default -> "[\"" + privateText + "\"]";
+        };
+        try (var logs = new DiagnosticLogs(); var model = new PhotoModel(new Reply(200, content))) {
+            var route = FallbackPhotoLyricsWriter.beforeAcceptance(model.writer("BYTEPLUS"),
+                (work, language, photos, direction, structure) -> { throw new AssertionError("Must not resubmit an accepted request"); });
+            assertEquals("LYRICS_RESPONSE_FORMAT",
+                assertThrows(DomainException.class, () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION)).code());
+            assertEquals(1, model.calls.size());
+            String logged = logs.text();
+            assertTrue(logged.contains("stage=GENERATE, part=CONTENT"), logged);
+            assertTrue(logged.contains("model=offline-model, work=photo"), logged);
+            assertTrue(logged.contains("receipt=photo-response-123, finish=stop"), logged);
+            assertTrue(logged.contains("sha256="), logged);
+            assertFalse(logged.contains(privateText));
+            if (!kind.equals("array")) assertFalse(logged.contains("offset=-1"), logged);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"missing", "extra", "wrongType", "long", "voice"})
+    void stillValidatesTheBytePlusSongLocally(String kind) throws Exception {
+        var song = JSON.readTree(SONG.content()).deepCopy();
+        var object = (tools.jackson.databind.node.ObjectNode) song;
+        switch (kind) {
+            case "missing" -> object.remove("plan");
+            case "extra" -> object.put("unexpected", "private-extra");
+            case "wrongType" -> object.put("lyrics", 7);
+            case "long" -> object.put("photoSummary", "海".repeat(401));
+            default -> ((tools.jackson.databind.node.ObjectNode) object.path("plan")).put("vocalGender", "UNKNOWN");
+        }
+        try (var model = new PhotoModel(new Reply(200, song.toString()))) {
+            assertEquals("LYRICS_RESPONSE_INVALID", assertThrows(DomainException.class,
+                () -> model.writer("BYTEPLUS").write(WORK, "zh-CN", PHOTOS, DIRECTION)).code());
+            assertEquals(1, model.calls.size());
+        }
+    }
+
+    @Test
+    void distinguishesBrokenHttpEnvelopeFromModelContent() throws Exception {
+        try (var logs = new DiagnosticLogs(); var model = new PhotoModel(Reply.wire("{\"choices\":"))) {
+            assertEquals("LYRICS_RESPONSE_FORMAT", assertThrows(DomainException.class,
+                () -> model.writer("BYTEPLUS").write(WORK, "zh-CN", PHOTOS, DIRECTION)).code());
+            assertTrue(logs.text().contains("stage=GENERATE, part=ENVELOPE"), logs.text());
+            assertTrue(logs.text().contains("receipt=photo-response-123"), logs.text());
+            assertFalse(logs.text().contains("offset=-1"), logs.text());
+            assertEquals(1, model.calls.size());
+        }
+    }
+
+    @Test
+    void diagnosesMalformedRefinementAndKeepsTheQualityGate() throws Exception {
+        try (var logs = new DiagnosticLogs(); var model = new PhotoModel(SONG, new Reply(200, "{\"lyrics\":"))) {
+            var route = FallbackPhotoLyricsWriter.beforeAcceptance(model.writer("BYTEPLUS"),
+                (work, language, photos, direction, structure) -> { throw new AssertionError("Must not start another generation"); });
+            assertEquals("LYRICS_QUALITY_UNVERIFIED", assertThrows(DomainException.class,
+                () -> route.write(WORK, "zh-CN", PHOTOS, DIRECTION)).code());
+            assertTrue(logs.text().contains("stage=REFINE, part=CONTENT"), logs.text());
+            assertFalse(logs.text().contains("offset=-1"), logs.text());
+            assertEquals(2, model.calls.size());
+        }
+    }
+
+    @Test
+    void diagnosesMalformedSectionRepairWithoutRegenerating() throws Exception {
+        try (var logs = new DiagnosticLogs(); var model = new PhotoModel(SONG, new Reply(200, REFINED_LYRICS),
+                new Reply(200, "{\"6\":\"private-section\",\"6\":\"duplicate\"}"))) {
+            var writer = model.writer("BYTEPLUS");
+            var draft = writer.write(WORK, "zh-CN", PHOTOS, DIRECTION);
+            assertEquals("LYRICS_RESPONSE_FORMAT", assertThrows(DomainException.class, () -> writer.repairSections(
+                new LyricsWriter.SectionRepair(WORK, "zh-CN", "", "", draft, Map.of(6, "Bridge")))).code());
+            assertTrue(logs.text().contains("stage=REPAIR, part=CONTENT"), logs.text());
+            assertTrue(logs.text().contains("receipt=photo-response-123"), logs.text());
+            assertFalse(logs.text().contains("private-section"));
+            assertEquals(3, model.calls.size());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"length", "content_filter", "tool_calls"})
+    void neverParsesTruncatedRefusedOrNonTextResultsAsLyrics(String finish) throws Exception {
+        try (var model = new PhotoModel(new Reply(200, SONG.content(), finish, null))) {
+            String code = switch (finish) {
+                case "length" -> "LYRICS_RESPONSE_TRUNCATED";
+                case "content_filter" -> "LYRICS_PROVIDER_UNAVAILABLE";
+                default -> "LYRICS_RESPONSE_INVALID";
+            };
+            assertEquals(code, assertThrows(DomainException.class,
+                () -> model.writer("BYTEPLUS").write(WORK, "zh-CN", PHOTOS, DIRECTION)).code());
+            assertEquals(1, model.calls.size());
         }
     }
 
@@ -186,7 +316,23 @@ class ChatPhotoLyricsWriterTest {
         }
     }
 
-    private record Reply(int status, String content) {}
+    private record Reply(int status, String content, String finish, String rawBody) {
+        Reply(int status, String content) { this(status, content, "stop", null); }
+        static Reply wire(String body) { return new Reply(200, "", "stop", body); }
+    }
+
+    private static final class DiagnosticLogs implements AutoCloseable {
+        private final List<String> messages = new CopyOnWriteArrayList<>();
+        private final Logger logger = Logger.getLogger(PhotoLyricsResponse.class.getName());
+        private final Handler handler = new Handler() {
+            @Override public void publish(LogRecord record) { messages.add(MessageFormat.format(record.getMessage(), record.getParameters())); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        DiagnosticLogs() { logger.addHandler(handler); }
+        String text() { return String.join("\n", messages); }
+        @Override public void close() { logger.removeHandler(handler); }
+    }
 
     private static final class PhotoModel implements AutoCloseable {
         private final HttpServer server;
@@ -202,8 +348,9 @@ class ChatPhotoLyricsWriterTest {
                         return;
                     }
                     Reply reply = replies[calls.size() - 1];
-                    byte[] body = JSON.writeValueAsBytes(Map.of("choices", List.of(Map.of("finish_reason", "stop",
-                        "message", Map.of("content", reply.content())))));
+                    byte[] body = reply.rawBody() == null ? JSON.writeValueAsBytes(Map.of("choices", List.of(Map.of("finish_reason", reply.finish(),
+                        "message", Map.of("content", reply.content()))))) : reply.rawBody().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().add("x-request-id", "photo-response-123");
                     exchange.sendResponseHeaders(reply.status(), body.length);
                     exchange.getResponseBody().write(body);
                 }

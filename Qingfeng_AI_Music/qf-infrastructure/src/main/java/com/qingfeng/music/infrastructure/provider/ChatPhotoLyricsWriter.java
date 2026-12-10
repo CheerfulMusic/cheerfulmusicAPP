@@ -133,7 +133,8 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
         String prompt = LyricsWritingPrompt.system(modelLanguage) + PHOTO_BRIEF + PhotoLyricsWriter.TITLE_INSTRUCTION + structure.instruction()
             + (cantonese ? CANTONESE_BRIEF : "");
         try {
-            var response = LyricsHttpTransport.post(client, endpoint, key, requestBody(prompt, content, 3800, true),
+            var response = LyricsHttpTransport.post(client, endpoint, key,
+                requestBody(prompt, content, 3800, "photo_lyrics", OpenAiLyricsWriter.schema(true)),
                 LyricsQualityReview.remaining(deadline, Duration.ofSeconds(50)), USER_AGENT);
             int status = response.statusCode();
             if (status != 200) {
@@ -147,9 +148,11 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
                     throw new DomainException("LYRICS_PROVIDER_REJECTED", "照片歌词服务暂时无法接受请求，请稍后再试。");
                 throw new DomainException("LYRICS_PROVIDER_UNAVAILABLE", "照片歌词服务无法处理这次请求，请调整素材后再试。");
             }
-            var draft = OpenAiLyricsWriter.parseSong(LyricsWritingPrompt.jsonObject(outputText(response.body())), true, source, direction.vocalGender());
+            var draft = new PhotoLyricsResponse(source, model, work.id(), "GENERATE", response).read(output ->
+                OpenAiLyricsWriter.parseSong(output.contentObject(output.text(),
+                    "BYTEPLUS".equals(source) ? OpenAiLyricsWriter.schema(true) : null), true, source, direction.vocalGender()));
             String refinement = cantonese ? CANTONESE_REFINEMENT : LyricsWritingPrompt.refinement(modelLanguage);
-            return refine(draft, refinement, material, structure, deadline);
+            return refine(draft, refinement, material, structure, deadline, work.id());
         } catch (HttpTimeoutException timeout) {
             throw new DomainException("LYRICS_PROVIDER_TIMEOUT", "等待照片歌词结果超时，请先查看原请求进度。");
         } catch (IOException network) {
@@ -163,14 +166,14 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
     }
 
     private LyricsWriter.Draft refine(LyricsWriter.Draft draft, String prompt, Map<String, String> material,
-                                      LyricsStructure structure, long deadline)
+                                      LyricsStructure structure, long deadline, String work)
             throws IOException, InterruptedException {
         var originalMaterial = new LinkedHashMap<>(material);
         originalMaterial.put("photoSummary", draft.plan().photoSummary());
         originalMaterial.put("revisionInstructions", structure.instruction());
         String context = json.writeValueAsString(Map.of(
             "originalMaterial", originalMaterial, "candidate", LyricsQualityReview.candidate(draft)));
-        String body = requestBody(prompt, context, 4000, false);
+        String body = requestBody(prompt, context, 4000, null, null);
         try {
             var response = LyricsHttpTransport.post(client, endpoint, key, body, LyricsQualityReview.remaining(deadline), USER_AGENT);
             int status = response.statusCode();
@@ -179,7 +182,12 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
                 LOG.log(System.Logger.Level.WARNING, "Photo lyrics refinement HTTP failure: provider={0}, status={1}", source, status);
                 throw LyricsQualityReview.unverified();
             }
-            return LyricsWritingPrompt.refined(draft, outputText(response.body()));
+            return new PhotoLyricsResponse(source, model, work, "REFINE", response).read(output -> {
+                String text = output.text();
+                if (com.qingfeng.music.lyrics.application.LyricsFormatting.unwrap(text).startsWith("{"))
+                    output.contentObject(text, null);
+                return LyricsWritingPrompt.refined(draft, text);
+            });
         } catch (DomainException | JacksonException invalid) {
             // An unsuccessful refinement must not deliver the first draft or restart photo generation.
             throw LyricsQualityReview.unverified();
@@ -193,40 +201,42 @@ public final class ChatPhotoLyricsWriter implements PhotoLyricsWriter {
         String prompt = LyricsSectionRepair.instructions(request.language())
             + "\nphotoSummary 是已识别的画面素材。沿用可见细节和用户提供的事实，避免推断人物身份、关系或经历。"
             + (CantonesePhotoLyrics.requested(request.language()) ? CANTONESE_BRIEF : "");
-        String body = requestBody(prompt, json.writeValueAsString(material), 4000, true);
-        return LyricsSectionRepair.post(client, endpoint, key, body, request, this::outputText);
+        var fields = new LinkedHashMap<String, Object>();
+        request.missing().keySet().forEach(index -> fields.put(index.toString(), Map.of("type", "string", "maxLength", 5000)));
+        var schema = Map.<String, Object>of("type", "object", "properties", fields,
+            "required", List.copyOf(fields.keySet()), "additionalProperties", false);
+        String body = requestBody(prompt, json.writeValueAsString(material), 4000, "photo_lyric_sections", schema);
+        return LyricsSectionRepair.postObserved(client, endpoint, key, body, request, response ->
+            new PhotoLyricsResponse(source, model, request.work().id(), "REPAIR", response).read(output -> {
+                String text = output.text();
+                output.contentObject(text, "BYTEPLUS".equals(source) ? schema : null);
+                return text;
+            }), false);
     }
 
     @Override public String correctMixedLanguage(LyricsWriter.SectionRepair request) {
         String body = requestBody(LyricsLanguageRepair.instructions(),
-            json.writeValueAsString(LyricsLanguageRepair.material(request)), 4000, false);
-        return LyricsLanguageRepair.post(client, endpoint, key, body, request, this::outputText);
+            json.writeValueAsString(LyricsLanguageRepair.material(request)), 4000, null, null);
+        return LyricsLanguageRepair.post(client, endpoint, key, body, request, response ->
+            new PhotoLyricsResponse(source, model, request.work().id(), "LANGUAGE",
+                new LyricsWireJournal.Reply(200, response, "", Duration.ZERO)).read(output -> {
+                    String text = output.text();
+                    if (com.qingfeng.music.lyrics.application.LyricsFormatting.unwrap(text).startsWith("{"))
+                        output.contentObject(text, null);
+                    return text;
+                }));
     }
 
-    private String requestBody(String prompt, Object content, int maxTokens, boolean structured) {
+    private String requestBody(String prompt, Object content, int maxTokens, String schemaName, Map<String, Object> schema) {
         var input = new LinkedHashMap<String, Object>(Map.of("model", model, "messages", List.of(
             Map.of("role", "system", "content", prompt), Map.of("role", "user", "content", content)),
             "max_tokens", maxTokens, "stream", false));
-        if (structured) input.put("response_format", Map.of("type", "json_object"));
+        if (schema != null) input.put("response_format", "BYTEPLUS".equals(source)
+            ? PhotoLyricsResponse.strictFormat(schemaName, schema) : Map.of("type", "json_object"));
         if (lowReasoning) input.put("reasoning_effort", "low");
         if ("DOUBAO".equals(source) || "BYTEPLUS".equals(source)) input.put("thinking", Map.of("type", "disabled"));
         else if ("QWEN".equals(source)) input.put("enable_thinking", false);
         return json.writeValueAsString(input);
     }
 
-    private String outputText(String body) {
-        var choice = json.readTree(body).path("choices").path(0);
-        var message = choice.path("message");
-        if ("content_filter".equals(choice.path("finish_reason").asText())
-                || message.path("refusal").isString() && !message.path("refusal").asText().isBlank())
-            throw new DomainException("LYRICS_PROVIDER_UNAVAILABLE", "这次照片素材暂时无法用于写词，请调整后再试。");
-        String finish = choice.path("finish_reason").asText("");
-        if ("length".equals(finish)) throw LyricsWritingPrompt.truncated();
-        if (!"stop".equals(finish) || !message.path("content").isString()) throw incomplete();
-        return message.path("content").asText();
-    }
-
-    private static DomainException incomplete() {
-        return new DomainException("LYRICS_RESPONSE_INVALID", "照片歌词结果不完整，请稍后重新生成。");
-    }
 }

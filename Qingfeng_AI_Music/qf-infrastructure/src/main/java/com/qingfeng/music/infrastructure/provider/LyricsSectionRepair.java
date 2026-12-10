@@ -41,6 +41,12 @@ final class LyricsSectionRepair {
 
     static Map<Integer, String> post(HttpClient client, URI endpoint, String key, String body, SectionRepair request,
                                      Function<String, String> outputText, boolean reportCapacityForFallback) {
+        return postObserved(client, endpoint, key, body, request,
+            response -> outputText.apply(response.body()), reportCapacityForFallback);
+    }
+
+    static Map<Integer, String> postObserved(HttpClient client, URI endpoint, String key, String body, SectionRepair request,
+                                            Function<LyricsWireJournal.Reply, String> outputText, boolean reportCapacityForFallback) {
         return repair(request, reportCapacityForFallback, (deadline, timeout) -> {
             var response = LyricsHttpTransport.post(client,endpoint,key,body,timeout,null,reportCapacityForFallback);
             int status = response.statusCode();
@@ -48,7 +54,7 @@ final class LyricsSectionRepair {
             if (reportCapacityForFallback && status == 429) throw LyricsHttpTransport.rateLimited();
             if (status >= 500) throw unknownConnection();
             if (status != 200) throw LyricsStructure.mismatch();
-            return outputText.apply(response.body());
+            return outputText.apply(response);
         });
     }
 
