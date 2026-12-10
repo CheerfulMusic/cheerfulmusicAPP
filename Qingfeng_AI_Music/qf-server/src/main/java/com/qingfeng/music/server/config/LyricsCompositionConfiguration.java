@@ -205,28 +205,19 @@ public class LyricsCompositionConfiguration {
     }
     public static boolean photoLyricsConfigured(Environment env){
         return env.getProperty("qingfeng.lyrics.photo.enabled",Boolean.class,false)
-            && (geminiPrimaryEnabled(env, "photo") || !arkPhotoKey(env).isBlank() || !qwenPhotoKey(env).isBlank());
+            && !bytePlusKey(env).isBlank();
     }
     @Bean @Profile({"mysql","test"})
     @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="qingfeng.lyrics.photo.enabled",havingValue="true")
     PhotoLyricsWriter photoLyricsWriter(Environment env){
-        String arkKey = arkPhotoKey(env);
         String qwenKey = qwenPhotoKey(env);
-        var doubao = arkKey.isBlank() ? null : ChatPhotoLyricsWriter.doubao(arkKey,
-            env.getProperty("qingfeng.lyrics.photo.doubao-model", ChatPhotoLyricsWriter.DOUBAO_MODEL));
+        var primary = ChatPhotoLyricsWriter.byteplus(bytePlusKey(env),
+            env.getProperty("qingfeng.lyrics.photo.byteplus-model", ChatPhotoLyricsWriter.BYTEPLUS_MODEL),
+            env.getProperty("qingfeng.providers.byteplus.proxy-url", ""));
         String qwenEndpoint = env.getProperty("qingfeng.lyrics.photo.qwen-endpoint", RewriteProviderSettings.endpoint(env));
         var qwen = qwenKey.isBlank() ? null : ChatPhotoLyricsWriter.qwen(qwenKey,
             env.getProperty("qingfeng.lyrics.photo.qwen-model", ChatPhotoLyricsWriter.QWEN_MODEL), URI.create(qwenEndpoint));
-        if (geminiPrimaryEnabled(env, "photo")) {
-            var gemini = ChatPhotoLyricsWriter.gemini(geminiKey(env), geminiPrimaryModel(env), geminiProxy(env), geminiLowReasoning(env));
-            var backup = doubao == null ? qwen : qwen == null ? doubao : FallbackPhotoLyricsWriter.beforeAcceptance(doubao, qwen);
-            return backup == null ? gemini : FallbackPhotoLyricsWriter.beforeAcceptance(gemini, backup);
-        }
-        if (doubao == null) return qwen;
-        return qwen == null ? doubao : new FallbackPhotoLyricsWriter(doubao, qwen);
-    }
-    private static String arkPhotoKey(Environment env) {
-        return env.getProperty("qingfeng.providers.ark.api-key", env.getProperty("ARK_API_KEY", "")).trim();
+        return qwen == null ? primary : FallbackPhotoLyricsWriter.beforeAcceptance(primary, qwen);
     }
     private static String qwenPhotoKey(Environment env) {
         String key = env.getProperty("qingfeng.lyrics.photo.qwen-api-key");

@@ -54,6 +54,8 @@ qingfeng.agent.admission.mode=db
 # qingfeng.lyrics.seed-primary-timeout-ms=30000
 # The BytePlus API key comes from private qingfeng.providers.byteplus.api-key or BYTEPLUS_API_KEY.
 # qingfeng.providers.byteplus.model=seed-2-0-pro-260328
+# 照片写词独立选用国际版 Mini，共用上述国际版密钥，不读取国内 Ark 密钥或文字写词的 Pro 型号。
+# qingfeng.lyrics.photo.byteplus-model=seed-2-0-mini-260428
 # qingfeng.providers.byteplus.proxy-url=http://127.0.0.1:3128
 # qingfeng.ai.capacity.text.byteplus.account=byteplus
 # Set byteplus rpm, tpm, daily-tokens and daily-requests under qingfeng.ai.capacity.text to the project limits.

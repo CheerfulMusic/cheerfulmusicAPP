@@ -154,7 +154,10 @@ qingfeng:
     seed-primary-timeout-ms: ${LYRICS_SEED_PRIMARY_TIMEOUT_MS:30000}
     qwen-fallback-enabled: true
     qwen-timeout-ms: ${LYRICS_QWEN_TIMEOUT_MS:25000}
-    # 照片写歌优先使用既有火山方舟密钥。千问兜底沿用千问端点，也可为照片单独配置
+    # 照片识别、起名、写词、润色及语言纠正统一使用国际版 BytePlus Mini 和独立国际版密钥。
+    photo:
+      byteplus-model: seed-2-0-mini-260428
+    # 千问仅在首选明确未受理时兜底；沿用千问端点，也可为照片单独配置
     # qingfeng.lyrics.photo.qwen-endpoint 与配套的 qingfeng.lyrics.photo.qwen-api-key。
     timing:
       enabled: true

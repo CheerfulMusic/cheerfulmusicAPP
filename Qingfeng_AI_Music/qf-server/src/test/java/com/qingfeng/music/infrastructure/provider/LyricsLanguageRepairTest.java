@@ -42,7 +42,7 @@ class LyricsLanguageRepairTest {
         }
         assertEquals(1,calls.get());
     }
-    @ParameterizedTest @ValueSource(strings={"OPENAI","BYTEPLUS","GEMINI","QWEN","PHOTO_GEMINI","PHOTO_QWEN","PHOTO_DOUBAO"})
+    @ParameterizedTest @ValueSource(strings={"OPENAI","BYTEPLUS","GEMINI","QWEN","PHOTO_GEMINI","PHOTO_QWEN","PHOTO_DOUBAO","PHOTO_BYTEPLUS"})
     void correctsUsingOneWireCallWithTheOriginalContext(String provider) throws Exception {
         var calls=new AtomicInteger();
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
