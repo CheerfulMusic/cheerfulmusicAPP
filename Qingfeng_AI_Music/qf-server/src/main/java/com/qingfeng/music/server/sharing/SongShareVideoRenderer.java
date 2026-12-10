@@ -33,11 +33,18 @@ final class SongShareVideoRenderer {
     private static final int WIDTH = 1080, HEIGHT = 1920;
     private static final int ART_X = 106, ART_Y = 334, ART_SIZE = 868;
     private static final long MAX_AUDIO_BYTES = 128L * 1024 * 1024;
-    private final String ffmpeg;
+    private final List<String> ffmpeg;
+    private final List<String> ffprobe;
     private volatile String encoder;
 
     SongShareVideoRenderer(String ffmpeg) {
-        this.ffmpeg = ffmpeg;
+        this(List.of(ffmpeg), List.of(Path.of(ffmpeg).resolveSibling(
+            ffmpeg.endsWith(".exe") ? "ffprobe.exe" : "ffprobe").toString()));
+    }
+
+    SongShareVideoRenderer(List<String> ffmpeg, List<String> ffprobe) {
+        this.ffmpeg = List.copyOf(ffmpeg);
+        this.ffprobe = List.copyOf(ffprobe);
     }
 
     void render(Path directory, Content audio, Content cover, String title, String artist, String shareUrl, int startMillis, boolean full)
@@ -111,7 +118,9 @@ final class SongShareVideoRenderer {
     private synchronized String encoder(Path directory) throws IOException, InterruptedException {
         if (encoder != null) return encoder;
         Path report = directory.resolve("encoders.txt");
-        var process = new ProcessBuilder(ffmpeg, "-hide_banner", "-encoders")
+        var command = new java.util.ArrayList<>(ffmpeg);
+        command.addAll(List.of("-hide_banner", "-encoders"));
+        var process = new ProcessBuilder(command)
                 .redirectErrorStream(true).redirectOutput(report.toFile()).start();
         try {
             if (!process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() != 0)
@@ -128,12 +137,33 @@ final class SongShareVideoRenderer {
     }
 
     private void renderFull(Path directory) throws IOException, InterruptedException {
+        String duration = audioDuration(directory);
         run(directory, 90, "-loop", "1", "-framerate", "2", "-protocol_whitelist", "file", "-i", "cover.png",
                     "-protocol_whitelist", "file", "-i", "source-audio", "-map", "0:v:0", "-map", "1:a:0",
                     "-c:v", encoder(directory), "-threads", "2", "-b:v", "4000k",
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
-                    "-shortest", "-movflags", "+faststart", "video.mp4");
+                    "-t", duration, "-shortest", "-movflags", "+faststart", "video.mp4");
         exportAudio(directory);
+    }
+
+    private String audioDuration(Path directory) throws IOException, InterruptedException {
+        Path report = directory.resolve("audio-duration.txt");
+        var command = new java.util.ArrayList<>(ffprobe);
+        command.addAll(List.of("-v", "error", "-protocol_whitelist", "file", "-select_streams", "a:0",
+            "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", "source-audio"));
+        var process = new ProcessBuilder(command).directory(directory.toFile())
+            .redirectError(ProcessBuilder.Redirect.DISCARD).redirectOutput(report.toFile()).start();
+        try {
+            if (!process.waitFor(10, TimeUnit.SECONDS) || process.exitValue() != 0)
+                throw new IOException("Cannot determine full song duration");
+            String value = Files.readString(report).trim();
+            if (!value.matches("[0-9]{1,10}(?:\\.[0-9]{1,9})?") || new java.math.BigDecimal(value).signum() <= 0)
+                throw new IOException("Invalid full song duration");
+            return value;
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+            Files.deleteIfExists(report);
+        }
     }
 
     private void renderExcerpt(Path directory, String title, String artist, int startMillis)
@@ -160,7 +190,8 @@ final class SongShareVideoRenderer {
     }
 
     private void run(Path directory, int timeout, String... arguments) throws IOException, InterruptedException {
-        var command = new java.util.ArrayList<>(List.of(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"));
+        var command = new java.util.ArrayList<>(ffmpeg);
+        command.addAll(List.of("-nostdin", "-hide_banner", "-loglevel", "error", "-y"));
         command.addAll(Arrays.asList(arguments));
         Path errors = directory.resolve("ffmpeg-stderr.txt");
         long started = System.nanoTime();

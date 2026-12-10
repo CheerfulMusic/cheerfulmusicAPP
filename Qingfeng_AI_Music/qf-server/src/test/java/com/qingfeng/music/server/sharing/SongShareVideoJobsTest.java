@@ -84,9 +84,9 @@ class SongShareVideoJobsTest {
 
     @Test void encoderFailureReportsExitAndSanitizedStderr() throws Exception {
         Path dir=Files.createTempDirectory("share-encoder");
-        Path ff=dir.resolve("ffmpeg");
-        Files.writeString(ff,"#!/bin/sh\ncase \"$*\" in *-encoders*) echo ' V libopenh264 encoder'; exit 0;; esac\necho 'Signature=SECRET Unknown encoder' >&2\nexit 8\n");
-        assertTrue(ff.toFile().setExecutable(true));
+        var ff=java.util.List.of(Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name").startsWith("Windows")?"java.exe":"java").toString(),
+                "-cp",Path.of(FakeEncoder.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(),FakeEncoder.class.getName());
         try {
             byte[] png;
             var output=new java.io.ByteArrayOutputStream();
@@ -94,7 +94,7 @@ class SongShareVideoJobsTest {
             png=output.toByteArray();
             var audio=new com.qingfeng.music.media.api.MediaApi.Content(10,"audio/mpeg","audio.mp3",
                     ()->new java.io.ByteArrayInputStream(new byte[10]));
-            var failure=assertThrows(java.io.IOException.class,()->new SongShareVideoRenderer(ff.toString())
+            var failure=assertThrows(java.io.IOException.class,()->new SongShareVideoRenderer(ff,ff)
                     .renderCard(dir,audio,png,"Title","Artist",0));
             assertTrue(failure.getMessage().contains("exit=8"));
             assertFalse(failure.getMessage().contains("SECRET"));
@@ -103,6 +103,41 @@ class SongShareVideoJobsTest {
             try(var paths=Files.list(dir)) { for(Path file:paths.toList())Files.delete(file); }
             Files.delete(dir);
         }
+    }
+
+    public static class FakeEncoder {
+        public static void main(String[] arguments) {
+            if(java.util.Arrays.asList(arguments).contains("-encoders")) {
+                System.out.println(" V libopenh264 encoder");return;
+            }
+            System.err.println("Signature=SECRET Unknown encoder");System.exit(8);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"N/A","0","-1","NaN","20\n21"})
+    void invalidDurationStopsFullExportBeforeEncoding(String duration) throws Exception {
+        Path dir=Files.createTempDirectory("share-duration");
+        var command=java.util.List.of(Path.of(System.getProperty("java.home"),"bin",
+                System.getProperty("os.name").startsWith("Windows")?"java.exe":"java").toString(),
+                "-cp",Path.of(FakeProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(),
+                FakeProbe.class.getName(),duration);
+        try {
+            var audio=new com.qingfeng.music.media.api.MediaApi.Content(10,"audio/mpeg","audio.mp3",
+                    ()->new java.io.ByteArrayInputStream(new byte[10]));
+            var failure=assertThrows(java.io.IOException.class,()->new SongShareVideoRenderer(java.util.List.of("must-not-run"),command)
+                    .render(dir,audio,null,"Title","Artist",null,0,true));
+            assertEquals("Invalid full song duration",failure.getMessage());
+            assertFalse(Files.exists(dir.resolve("audio-duration.txt")));
+            assertFalse(Files.exists(dir.resolve("video.mp4")));
+        } finally {
+            try(var paths=Files.list(dir)) { for(Path file:paths.toList())Files.delete(file); }
+            Files.delete(dir);
+        }
+    }
+
+    public static class FakeProbe {
+        public static void main(String[] arguments) { System.out.println(arguments[0]); }
     }
 
     @Test void incompleteOriginalAudioIsRejectedBeforeEncoding() throws Exception {
