@@ -8,8 +8,7 @@ import { loadMusicCatalog, loadMusicSettings, type MusicCatalog, type MusicDirec
 import type { Revision } from '../api/detail'
 import { normalizeLyricsStructure } from '../model/lyrics-structure'
 
-const props=defineProps<{work:Work;revision:Revision|null;busy?:boolean}>()
-const emit=defineEmits<{editMusic:[]}>()
+const props=defineProps<{work:Work;revision:Revision|null}>()
 const direction=ref<MusicDirection|null>(null),catalog=ref<MusicCatalog>()
 const photo=ref<PhotoInspiration|null>(null)
 const state=ref<'loading'|'ready'|'failed'>('loading')
@@ -72,7 +71,6 @@ const rows=computed(()=>{
       <p>{{ photo.summary }}</p>
       <strong>{{ t('音乐方向') }}</strong>
       <p>{{ direction?.preferences.freeText || (locale==='en'?direction?.summaryEn:direction?.summaryZh) || photo.arrangement }}</p>
-      <button type="button" class="text-button" :disabled="busy" @click="emit('editMusic')">{{ t('调整音乐要求') }}</button>
     </section>
     <details v-if="description" class="setting-description">
       <summary>
