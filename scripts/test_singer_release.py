@@ -696,6 +696,37 @@ class ReleaseStepsTest(unittest.TestCase):
                 singer.check_transition_observations('accept', 'A', opened, guard, None,
                                                     action='deploy', payment_new_orders=invalid)
 
+    def test_explicit_lyrics_model_pin_preserves_real_model_checks(self):
+        plan = {'expectedLyricsModel': 'gpt-6.2-sol'}
+        model = singer.approved_lyrics_model(plan)
+        self.assertEqual(model, 'gpt-6.2-sol')
+        self.assertEqual(singer.approved_lyrics_model({}), 'gpt-6.1-sol')
+        guard = {'history': [], 'windowStartVersion': '84',
+                 'newGuardSha256': 'a' * 64, 'manifestSha256': 'b' * 64}
+        roles = {'history': [], 'verifiedRoles': ['api'], 'guardSha256': 'a' * 64,
+                 'guardManifestSha256': 'b' * 64, 'paymentPaused': True, 'lyricsModel': model}
+        phases = ('verify-writer-guards', 'verify-post-migration-guards', 'verify-rollback-compatibility',
+                  'verify-a', 'verify-b', 'verify-worker-b', 'verify-old-a', 'verify-old-b',
+                  'verify-old-worker-b', 'accept')
+        for phase in phases:
+            with self.subTest(phase=phase):
+                singer.check_transition_observations(phase, 'A', roles, guard, None,
+                                                     expected_lyrics_model=model)
+                with self.assertRaises(RuntimeError):
+                    singer.check_transition_observations(phase, 'A', {**roles, 'lyricsModel': 'gpt-6.1-sol'},
+                                                         guard, None, expected_lyrics_model=model)
+                with self.assertRaises(RuntimeError):
+                    singer.check_transition_observations(phase, 'A', roles, guard, None)
+        for invalid in (None, '', 'gpt-6.3-sol', 1, True, []):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'expectedLyricsModel'):
+                singer.approved_lyrics_model({'expectedLyricsModel': invalid})
+            with self.assertRaisesRegex(ValueError, 'expectedLyricsModel'):
+                singer.check_transition_observations('accept', 'A', roles, guard, None,
+                                                     expected_lyrics_model=invalid)
+            with self.assertRaisesRegex(ValueError, 'expectedLyricsModel'):
+                singer.execute_phase('deploy', 'stage-both', {'expectedLyricsModel': invalid},
+                                     self.root, 'c' * 40)
+
     def test_wrong_packet_and_unhealthy_peer_stop(self):
         packet = self.root / 'pause' / 'baseline-A.sh'
         packet.parent.mkdir()

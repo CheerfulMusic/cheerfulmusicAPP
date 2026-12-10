@@ -373,8 +373,17 @@ def recovery_database(action, phase, guard):
     return pair
 
 
+def approved_lyrics_model(plan):
+    model = plan.get('expectedLyricsModel', 'gpt-6.1-sol')
+    if model not in ('gpt-6.1-sol', 'gpt-6.2-sol'):
+        raise ValueError('expectedLyricsModel must pin a supported lyrics model')
+    return model
+
+
 def check_transition_observations(phase, node, obs, guard, primary_gtid, *, action=None,
-                                  payment_new_orders=False, login_only=False):
+                                  payment_new_orders=False, login_only=False,
+                                  expected_lyrics_model='gpt-6.1-sol'):
+    approved_lyrics_model({'expectedLyricsModel': expected_lyrics_model})
     if type(payment_new_orders) is not bool:
         raise ValueError('paymentNewOrders must be a boolean')
     start = int(guard['windowStartVersion'])
@@ -431,7 +440,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
                 or obs.get('guardSha256') != role_guard['newGuardSha256']
                 or obs.get('guardManifestSha256') != role_guard['manifestSha256']
                 or obs.get('verifiedRoles') != roles or obs.get('paymentPaused') is not (not (login_only and payment_new_orders))
-                or obs.get('lyricsModel') != 'gpt-6.1-sol'):
+                or obs.get('lyricsModel') != expected_lyrics_model):
             raise RuntimeError(f'{node} {phase}: role guard, schema or operating mode does not match')
     elif phase == 'migration-and-replica':
         if obs.get('history') != guard['history']:
@@ -454,7 +463,7 @@ def check_transition_observations(phase, node, obs, guard, primary_gtid, *, acti
             raise RuntimeError('Replica has not applied the exact primary migration watermark')
     elif phase in ('verify-a', 'verify-b', 'verify-worker-b', 'verify-old-a', 'verify-old-b', 'verify-old-worker-b', 'accept'):
         reopened = payment_new_orders and (login_only or (action == 'deploy' and phase in ('verify-b', 'accept')))
-        if obs.get('paymentPaused') is not (not reopened) or obs.get('lyricsModel') != 'gpt-6.1-sol':
+        if obs.get('paymentPaused') is not (not reopened) or obs.get('lyricsModel') != expected_lyrics_model:
             raise RuntimeError(f'{node} {phase}: operating mode changed')
     return primary_gtid
 
@@ -516,6 +525,7 @@ def public_canary(folder, plan, token):
 
 
 def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only=False, recovery_peer_only=False):
+    lyrics_model = approved_lyrics_model(plan)
     recovered = recovery_database(action, phase, guard)
     login_only = readonly_canary.mode(plan) == readonly_canary.LOGIN
     if login_only and phase not in window_phases(action, plan):
@@ -628,7 +638,7 @@ def execute_phase(action, phase, plan, folder, token, guard=None, *, worker_only
         if guard is not None:
             primary_gtid = check_transition_observations(phase, node, observations, guard, primary_gtid,
                                                         action=action, payment_new_orders=plan.get('paymentNewOrders', False),
-                                                        login_only=login_only)
+                                                        login_only=login_only, expected_lyrics_model=lyrics_model)
         print(json.dumps({**expected, 'observations': observations}), flush=True)
 
 def revert_failed_a(plan, folder, repo, token, guard, worker_was_switched):
@@ -740,6 +750,7 @@ def run(args):
         raise ValueError('Plan JAR differs from this package')
     if type(plan.get('paymentNewOrders', False)) is not bool:
         raise ValueError('paymentNewOrders must be a boolean')
+    approved_lyrics_model(plan)
     folder = args.plan.resolve().parent
     login_only = readonly_canary.mode(plan) == readonly_canary.LOGIN
     phases = window_phases(args.action, plan)
