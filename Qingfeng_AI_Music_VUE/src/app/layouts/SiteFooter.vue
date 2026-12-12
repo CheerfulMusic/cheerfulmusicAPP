@@ -49,21 +49,10 @@ const legal = [
             <p class="footer-tagline-en" lang="en">{{ homeSeo.en.heading }}.</p>
             <p class="footer-tagline-zh">{{ t('让每个人都能创作和发布自己的音乐。') }}</p>
             <div class="footer-social" aria-label="Social media">
-              <span class="footer-social-icon" title="TikTok / 抖音" aria-label="TikTok / Douyin" role="img">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M16.6 2h-3.1v13.1a2.7 2.7 0 1 1-2.2-2.7v-3.2a5.9 5.9 0 1 0 5.3 5.9V8.7a6.8 6.8 0 0 0 4 1.3V6.9A4 4 0 0 1 16.6 2Z"/></svg>
-              </span>
-              <span class="footer-social-icon" title="Instagram" aria-label="Instagram" role="img">
+              <a class="footer-social-icon" aria-label="Instagram"
+                href="https://www.instagram.com/cheerfulmusic.ai?bqrl=MTY2NGtmcHYwY2FlNQ%3D%3D&amp;utm_source=qr">
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17.4" cy="6.6" r="1.15" fill="currentColor"/></svg>
-              </span>
-              <span class="footer-social-icon" title="YouTube" aria-label="YouTube" role="img">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2.4" y="5.4" width="19.2" height="13.2" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="currentColor" d="M10.2 9.1 15.7 12l-5.5 2.9V9.1Z"/></svg>
-              </span>
-              <span class="footer-social-icon" title="X" aria-label="X" role="img">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M17.6 2.8h3l-6.6 7.5 7.7 10.9h-6l-4.7-6.2-5.4 6.2H2.6l7-8L2.2 2.8h6.2l4.3 5.7 4.9-5.7Zm-1.1 16.5h1.7L7.6 4.6H5.8l10.7 14.7Z"/></svg>
-              </span>
-              <span class="footer-social-icon" title="WeChat / 微信" aria-label="WeChat" role="img">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M9.3 3.2c-4 0-7.2 2.6-7.2 5.9 0 1.9 1.1 3.6 2.8 4.7l-.7 2.3 2.7-1.4c.8.2 1.6.3 2.4.3h.6a5.2 5.2 0 0 1-.2-1.4c0-3.2 3.1-5.8 6.9-5.8h.5c-.6-2.7-3.7-4.6-7.8-4.6ZM6.7 7.5a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Zm5.2 0a.9.9 0 1 1 0-1.8.9.9 0 0 1 0 1.8Z"/><path fill="currentColor" d="M22 14.1c0-2.7-2.7-4.9-6-4.9s-6 2.2-6 4.9 2.7 4.9 6 4.9c.7 0 1.4-.1 2.1-.3l2.2 1.2-.6-2c1.5-.9 2.3-2.3 2.3-3.8Zm-8.2-1.1a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Zm4.4 0a.8.8 0 1 1 0-1.6.8.8 0 0 1 0 1.6Z"/></svg>
-              </span>
+              </a>
             </div>
           </section>
 
@@ -121,7 +110,7 @@ const legal = [
 .footer-brand-link strong { font-size: 21px; font-weight: 700; letter-spacing: -.4px; line-height: 1; }
 .footer-tagline-en { margin: 9px 0 0; font-size: 14px; color: var(--ink); }
 .footer-tagline-zh { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
-.footer-social { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.footer-social { display: flex; margin-top: 9px; }
 .footer-social-icon { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; background: var(--surface); color: var(--ink); }
 .footer-social-icon svg { width: 16px; height: 16px; }
 
