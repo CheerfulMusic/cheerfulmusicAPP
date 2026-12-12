@@ -97,7 +97,8 @@ class AnalyticsUserSortSqlTest {
 
     @Test
     void registrationsCountAccountsWithoutTrackingAndIgnoreNewBindingsForOldAccounts() {
-        var since = Timestamp.from(Instant.now().minus(30, ChronoUnit.DAYS));
+        // The boundary row and the comparison parameter must represent the same TIMESTAMP(6).
+        var since = Timestamp.from(Instant.now().minus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.MICROS));
         var old = Timestamp.from(Instant.now().minus(31, ChronoUnit.DAYS));
         jdbc.update("INSERT INTO creator_google_identity VALUES (?,?,?,?)", "old", "old@example.com", "Old", old);
         jdbc.update("INSERT INTO creator_oidc_identity VALUES (?,?,?,?,?)", "old", "old@example.com", null, "Old", Timestamp.from(recent));
