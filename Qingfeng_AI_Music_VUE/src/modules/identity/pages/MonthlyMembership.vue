@@ -33,7 +33,7 @@ interface Membership {
   upgrade?: {available: boolean; offers: UpgradeOffer[]; pending: boolean; needsReview?: boolean; pendingOffer?: UpgradeOffer; pendingUpgradeId?: string; legacyPending?: boolean; cancelling?: boolean}
 }
 defineProps<{ downloadCost?: number | null }>()
-const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; status?: string; canUpgrade: boolean } | undefined] }>()
+const emit = defineEmits<{ paid: []; state: [summary: { planLabel: string; paidUntil?: string; status?: string; canUpgrade: boolean; canPrepay: boolean } | undefined] }>()
 const en = computed(() => locale.value === 'en')
 const info = ref<Membership>()
 const busy = ref(false)
@@ -42,12 +42,38 @@ const cancelled = ref(false)
 const cancellationMessage = ref('')
 const loading = ref(true)
 const statusConfirmed = ref(false)
-const billing = ref<'month' | 'year'>('month')
+const billing = ref<'month' | 'quarter' | 'year'>('month')
 const paymentMethod = ref<PaymentMethod>('card')
 const passChoice = ref<PaymentMethod>('wechat_pay')
 const passOptions = computed<PaymentMethod[]>(() => info.value?.passMethods ?? ['wechat_pay'])
 const passMethod = computed(() => passOptions.value.includes(passChoice.value) ? passChoice.value : passOptions.value[0] ?? 'wechat_pay')
 const pendingMethod = computed(() => info.value?.wechatPendingQuote?.paymentMethod ?? 'wechat_pay')
+const panel = ref<'upgrade' | 'prepay'>()
+const quarter = computed(() => billing.value === 'quarter' && !methodLocked.value)
+const hasPrepay = computed(() => !!(info.value?.paidUntil || info.value?.passBoundary)
+  && !info.value?.canStop && !info.value?.wechatNextPeriod && !info.value?.wechatPendingOrderId
+  && !!(info.value?.wechatPrepaidPlans?.length || info.value?.wechatQuarterlyPlans?.length))
+const passSelection = ref<{ plan: Plan; gift: boolean }>()
+const passDialog = ref<HTMLDialogElement>()
+async function choosePass(plan: Plan, gift = false) {
+  if (busy.value || !passOptions.value.length) return
+  passError.value = ''
+  passSelection.value = { plan, gift }
+  await nextTick()
+  passDialog.value?.showModal()
+}
+async function confirmPass() {
+  const selection = passSelection.value
+  if (!selection || busy.value) return
+  passDialog.value?.close()
+  passSelection.value = undefined
+  await buyPass(selection.plan, selection.gift)
+}
+watch(info, () => {
+  passSelection.value = undefined
+  if (panel.value === 'prepay' && !hasPrepay.value) panel.value = undefined
+  if (!info.value?.wechatQuarterlyPlans?.length && quarter.value) billing.value = 'month'
+})
 const passError = ref('')
 async function buyPass(plan: Plan, gift = false) {
   const owner = currentCreatorId(), method = passMethod.value
@@ -98,6 +124,7 @@ watch([info, annual], ([value]) => {
   } else if (!methodOptions.value.some(method=>method.id===paymentMethod.value && method.enabled))
     paymentMethod.value=methodOptions.value.find(method=>method.enabled)?.id ?? 'card'
 })
+const choices = ref<HTMLElement>()
 const upgradeOffer = ref<UpgradeOffer>()
 const upgradeDialog = ref<HTMLDialogElement>()
 const upgradeMessage = ref('')
@@ -137,7 +164,7 @@ const planDescriptions: Record<string, [string, string]> = {
 const canSubscribe = computed(() => (info.value?.available || info.value?.annualAvailable || info.value?.annualPricing?.needsCheck || methodLocked.value) && !info.value?.gift && !info.value?.wechatPendingOrderId && !info.value?.needsReview
   && !(info.value?.provider === 'paypal' && info.value.status === 'processing' && !info.value.canConfirmPurchase)
   && (!info.value?.status || ['open', 'creating'].includes(info.value.status) || unapprovedPayPal.value) && !info.value?.paidUntil && !info.value?.nextPurchaseAt)
-const visiblePlans = computed(() => ((annual.value ? info.value?.annualPlans : info.value?.plans) ?? [])
+const visiblePlans = computed(() => ((quarter.value ? info.value?.wechatQuarterlyPlans : annual.value ? info.value?.annualPlans : info.value?.plans) ?? [])
   .filter(plan => !info.value?.plan || plan.code === info.value.plan))
 const checkoutPlanCode = ref<string>()
 const checkoutPlan = computed(() => visiblePlans.value.find(plan => plan.code === checkoutPlanCode.value))
@@ -184,13 +211,14 @@ watch([canSubscribe, checkoutPlan], ([available, plan]) => {
 })
 watch([info, en, statusConfirmed], ([value, , confirmed]) => {
   emit('state', value && confirmed ? { planLabel: planName(value.gift?.plan ?? value.plan ?? ''), paidUntil: value.paidUntil, status: value.status,
+    canPrepay: hasPrepay.value || !!value.canStop,
     canUpgrade: !!(value.upgrade?.offers.length || value.upgrade?.pendingOffer) } : undefined)
 }, { immediate: true })
 function label(key: string, items: typeof labels) {
   return items[key]?.[en.value ? 1 : 0] ?? key
 }
 function tierCode(code: string) {
-  return code.replace(/-annual$/, '')
+  return code.replace(/-(annual|quarterly)$/, '')
 }
 function planName(code: string) {
   const tier = label(tierCode(code), labels)
@@ -303,9 +331,13 @@ async function openUpgrade(offer: UpgradeOffer) {
   } catch { upgradeMessage.value = en.value ? 'Unable to confirm the total. Close and try again.' : '暂时无法确认含税实付金额，请关闭后重试。' }
   finally { quoting.value = false }
 }
-defineExpose({ refresh: refreshWhenIdle, isBusy: busy, openUpgrade() {
-  const offer=info.value?.upgrade?.pendingOffer || info.value?.upgrade?.offers[0]
-  if (offer) return openUpgrade(offer)
+defineExpose({ refresh: refreshWhenIdle, isBusy: busy, openPrepay() {
+  panel.value = 'prepay'
+  void nextTick(() => choices.value?.scrollIntoView?.({block:'center'}))
+}, openUpgrade() {
+  if (info.value?.upgrade?.pendingOffer) return openUpgrade(info.value.upgrade.pendingOffer)
+  panel.value = 'upgrade'
+  void nextTick(() => choices.value?.scrollIntoView?.({block:'center'}))
 } })
 async function confirmUpgrade() {
   const offer = upgradeOffer.value
@@ -354,9 +386,10 @@ async function refresh() {
   catch { if(epoch === refreshEpoch) { error.value = true; statusConfirmed.value = false } }
   finally { if(epoch === refreshEpoch) { busy.value = false; loading.value = false } }
 }
-function selectBilling(value: 'month' | 'year') {
+function selectBilling(value: 'month' | 'quarter' | 'year') {
   if (busy.value || methodLocked.value) return
   billing.value = value
+  if (value === 'quarter') return
   if ((value === 'year' ? info.value?.annualPricing : info.value?.pricing)?.needsCheck) void refresh()
 }
 let refreshQueued = false
@@ -682,14 +715,19 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
     <div v-if="info?.renewalAuthorization && info.pendingCheckoutId && (info.canResumeCheckout || info.canConfirmPurchase)" class="membership-actions">
       <button type="button" :disabled="busy" @click="resumeRenewal">{{ en ? 'Continue PayPal authorization' : '继续 PayPal 续费授权' }}</button>
     </div>
-    <div v-if="info?.canResumeRenewal && (info.provider === 'stripe' || info.provider === 'paypal')" class="membership-actions">
-      <button type="button" :disabled="busy" @click="resumeRenewal">{{ en ? 'Resume automatic renewal' : '重新开启自动续费' }}</button>
-    </div>
-    <div v-if="info?.wechatCanRenew && !info.wechatPrepaidPlans" class="membership-actions">
-      <button type="button" :disabled="busy" @click="wechatDialog?.open({kind:'MONTH',plan:info?.plan})">{{ en ? 'Buy the next month with WeChat' : '微信续购一个月' }}</button>
-    </div>
-    <p v-if="info?.canStop && !info.cancelAtEnd">{{ en ? 'To prepay one month or one quarter, turn off automatic renewal first.' : '如需提前购买下个月或下个季度，请先关闭自动续费。' }}</p>
-    <fieldset v-if="passOptions.length && (info?.wechatGiftPlans?.length || info?.wechatQuarterlyPlans?.length || info?.wechatPrepaidPlans?.length)" class="pass-methods" :disabled="busy">
+    <dialog v-if="passSelection" ref="passDialog" class="payment-dialog" @close="passSelection = undefined" :aria-label="en ? 'Choose payment method' : '选择支付方式'">
+      <div class="payment-dialog-heading">
+        <h2>{{ en ? 'Choose payment method' : '选择支付方式' }}</h2>
+        <button type="button" class="payment-dialog-close" :aria-label="en ? 'Close' : '关闭'" @click="passDialog?.close()"><NavIcon name="close" /></button>
+      </div>
+      <div class="payment-plan-summary">
+        <strong>{{ planName(passSelection.plan.code) }} · {{ passSelection.plan.code.endsWith('-quarterly') ? (en ? '3 months' : '3 个月') : (en ? '1 month' : '1 个月') }}</strong>
+        <div class="payment-plan-price"><strong>${{ (passSelection.plan.priceMinor / 100).toFixed(2) }}</strong> USD</div>
+        <p v-if="passSelection.gift">{{ en ? 'Starts now. Your expiry date stays the same.' : '付款后立即生效，原到期日不变。' }}</p>
+        <p v-else-if="info?.passBoundary">{{ en ? 'Starts when your membership ends on ' : '当前会员到期后生效，预计开始时间 ' }}{{ new Date(info.passBoundary).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+        <p v-else>{{ en ? 'Starts after payment.' : '付款后生效。' }}</p>
+      </div>
+      <fieldset class="pass-methods" :disabled="busy">
       <legend>{{ en ? 'One-time payment · No automatic renewal' : '一次性付款 · 不自动续费' }}</legend>
       <div class="membership-actions">
         <label v-for="method in passOptions" :key="method">
@@ -699,6 +737,11 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       </div>
       <p v-if="passMethod==='apple_pay'">{{ en ? 'Choose Apple Pay at Stripe Checkout on a compatible device.' : '请使用支持 Apple Pay 的设备，在 Stripe 收银台选择 Apple Pay。' }}</p>
     </fieldset>
+      <button class="subscribe-button" data-testid="confirm-pass" type="button" :disabled="busy || !passOptions.length" @click="confirmPass">{{ en ? 'Continue with ' : '继续付款 · ' }}{{ methodLabels[passMethod][en ? 1 : 0] }}</button>
+    </dialog>
+    <div v-if="info?.wechatCanRenew && !info.wechatPrepaidPlans" class="membership-actions">
+      <button type="button" :disabled="busy" @click="wechatDialog?.open({kind:'MONTH',plan:info?.plan})">{{ en ? 'Buy the next month with WeChat' : '微信续购一个月' }}</button>
+    </div>
     <p v-if="passError" role="alert">{{ passError }}</p>
     <section v-if="info?.wechatGiftPlans?.length" class="upgrade-options">
       <h2>{{ en ? 'Switch to paid membership' : '转为付费会员' }}</h2>
@@ -706,27 +749,8 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
         : '按所选档位的月付原价购买，发放该档全额积分，原会员到期日不变。' }}</p>
       <div class="membership-actions">
         <button v-for="plan in info.wechatGiftPlans" :key="plan.code" type="button" :disabled="busy"
-          @click="buyPass(plan,true)">
-          {{ planName(plan.code) }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels[passMethod][en ? 1 : 0] }}
-        </button>
-      </div>
-    </section>
-    <section v-if="info?.wechatQuarterlyPlans?.length || info?.wechatPrepaidPlans?.length"
-      class="upgrade-options">
-      <h2>{{ en ? 'One-time membership passes' : '一次性会员套餐' }}</h2>
-      <p>{{ info?.passBoundary || info?.paidUntil
-        ? (en ? 'Pay now. Your next pass starts when this membership ends. Get 5% off three months.' : '现在付款，新套餐在当前会员到期后生效。季卡按三个月原价打 95 折。')
-        : (en ? 'Quarterly passes are 5% off and renew only if you buy another pass.' : '季卡按三个月原价打 95 折，到期不自动续费。') }}</p>
-      <div class="membership-actions">
-        <template v-if="info?.wechatPrepaidPlans?.length">
-          <button v-for="plan in info.wechatPrepaidPlans" :key="plan.code" type="button" :disabled="busy"
-            @click="buyPass(plan)">
-            {{ planName(plan.code) }} · {{ en ? '1 month' : '1 个月' }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels[passMethod][en ? 1 : 0] }}
-          </button>
-        </template>
-        <button v-for="plan in info?.wechatQuarterlyPlans" :key="plan.code" type="button" :disabled="busy"
-          @click="buyPass(plan)">
-          {{ planName(plan.code.replace(/-quarterly$/, '')) }} · {{ en ? '3 months' : '3 个月' }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels[passMethod][en ? 1 : 0] }}
+          @click="choosePass(plan,true)">
+          {{ planName(plan.code) }} · ${{ (plan.priceMinor / 100).toFixed(2) }}
         </button>
       </div>
     </section>
@@ -745,9 +769,10 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
     <p v-if="returning && (!info || info.status) && info?.status !== 'cancel_requested' && !info?.paidUntil && !cancelled">{{ en ? 'We are checking your payment.' : '正在核对付款结果。' }}</p>
     <p v-if="cancelled || info?.cancelledPayPalCheckoutId && !info?.status && !info?.pendingCheckoutId && !info?.paidUntil" role="status" data-testid="purchase-cancelled">{{ en ? 'This purchase has been cancelled. You can choose a plan and payment method again.' : '本次购买已取消，可以重新选择套餐和付款方式。' }}</p>
     <template v-if="canSubscribe">
-      <div v-if="info?.annualPlans?.length" class="billing-options" role="group" :aria-label="en ? 'Billing interval' : '付费周期'">
-        <button type="button" :aria-pressed="!annual" :disabled="busy || methodLocked" @click="selectBilling('month')">{{ en ? 'Monthly' : '按月付费' }}</button>
-        <button type="button" :aria-pressed="annual" :disabled="busy || methodLocked" @click="selectBilling('year')">{{ en ? 'Annual · Save 20%' : '按年付费 · 8 折' }}</button>
+      <div v-if="info?.annualPlans?.length || info?.wechatQuarterlyPlans?.length" class="billing-options" role="group" :aria-label="en ? 'Billing interval' : '付费周期'">
+        <button type="button" :aria-pressed="!annual && !quarter" :disabled="busy || methodLocked" @click="selectBilling('month')">{{ en ? 'Monthly' : '按月付费' }}</button>
+        <button v-if="info?.wechatQuarterlyPlans?.length" type="button" :aria-pressed="quarter" :disabled="busy || methodLocked" @click="selectBilling('quarter')">{{ en ? 'Quarterly · Save 5%' : '按季度付费 · 95折' }}</button>
+        <button v-if="info?.annualPlans?.length" type="button" :aria-pressed="annual" :disabled="busy || methodLocked" @click="selectBilling('year')">{{ en ? 'Annual · Save 20%' : '按年付费 · 8 折' }}</button>
       </div>
       <p v-if="annual && !info?.annualAvailable" class="annual-unavailable" role="status">{{ en ? 'Annual checkout is currently unavailable.' : '年付暂未开放购买。' }}</p>
       <div class="monthly-plans" :class="{ 'single-plan': visiblePlans.length === 1 }">
@@ -757,9 +782,9 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
             <span v-if="tierCode(plan.code) === 'standard'" class="plan-recommendation">{{ en ? 'Recommended' : '推荐' }}</span>
           </div>
           <p class="plan-description">{{ label(tierCode(plan.code), planDescriptions) }}</p>
-          <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ annual ? (en ? '/ year' : '/ 年') : (en ? '/ month' : '/ 月') }}</span></p>
-          <button class="subscribe-button" type="button" :disabled="busy || !checkoutReady" @click="choosePayment(plan)">
-            {{ info?.pendingCheckoutId
+          <p class="membership-price"><span class="price-currency">$</span><strong>{{ (plan.priceMinor / 100).toFixed(2) }}</strong><span class="price-period">{{ quarter ? (en ? '/ quarter' : '/ 季') : annual ? (en ? '/ year' : '/ 年') : (en ? '/ month' : '/ 月') }}</span></p>
+          <button class="subscribe-button" type="button" :disabled="busy || (quarter ? !passOptions.length : !checkoutReady)" @click="quarter ? choosePass(plan) : choosePayment(plan)">
+            {{ quarter ? (en ? 'Buy quarterly pass' : '购买季卡') : info?.pendingCheckoutId
               ? (en ? 'Continue payment' : '继续付款')
               : (en ? 'Subscribe to ' + planName(plan.code) : '订阅' + planName(plan.code) + '会员') }}
           </button>
@@ -777,7 +802,8 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
         </article>
       </div>
       <p class="renewal-note"><NavIcon name="clock" />
-        <span v-if="annual">{{ en ? 'The full year is charged upfront in USD and renews annually at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time.' : '以美元一次性支付全年费用，按页面标价每年自动续费。标价已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。' }}</span>
+        <span v-if="quarter">{{ en ? 'Pay once for three months at 5% off. No automatic renewal.' : '一次付清三个月费用，已享 95 折，到期不自动续费。' }}</span>
+        <span v-else-if="annual">{{ en ? 'The full year is charged upfront in USD and renews annually at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time.' : '以美元一次性支付全年费用，按页面标价每年自动续费。标价已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。' }}</span>
         <span v-else>{{ paymentMethod==='wechat_pay' ? (en ? 'Priced in USD and paid in CNY at the confirmed quote. One month per purchase, no automatic renewal. Unused credits expire with the paid period.' : '美元统一定价，按确认报价以人民币付款。每次购买一个月，不自动续费；当期未使用积分到期清零。') : (en ? 'Renews monthly in USD at the displayed price, including applicable taxes. We cover payment processing fees. You can turn off renewal at any time. Unused monthly credits expire at the end of each paid period.' : '按页面标价以美元按月自动续费，已含适用税费，支付渠道手续费由我们承担，可随时关闭续费。每期未使用的会员积分在该付费周期结束时清零。') }}</span>
       </p>
     </template>
@@ -788,7 +814,7 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       </div>
       <div class="payment-plan-summary">
         <strong>{{ planName(checkoutPlan.code) }}{{ en ? ' membership' : '会员' }}</strong>
-        <div class="payment-plan-price"><strong>${{ (checkoutPlan.priceMinor / 100).toFixed(2) }}</strong><span>{{ annual ? (en ? '/ year' : '/ 年') : (en ? '/ month' : '/ 月') }}</span></div>
+        <div class="payment-plan-price"><strong>${{ (checkoutPlan.priceMinor / 100).toFixed(2) }}</strong><span>{{ quarter ? (en ? '/ quarter' : '/ 季') : annual ? (en ? '/ year' : '/ 年') : (en ? '/ month' : '/ 月') }}</span></div>
         <div class="payment-plan-details"><span>{{ en ? checkoutPlan.credits + ' credits each month' : '每月 ' + checkoutPlan.credits + ' 积分' }}</span><span class="payment-plan-cycle">{{ paymentMethod==='wechat_pay' ? (en ? 'One month · No auto-renewal' : '单月购买 · 不自动续费') : annual ? (en ? 'Annual renewal' : '连续包年') : (en ? 'Monthly renewal' : '连续包月') }}</span></div>
       </div>
       <fieldset class="subscription-methods" :disabled="busy || methodLocked">
@@ -823,8 +849,26 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       </ul>
       <p>{{ en ? 'Creation and downloads use credits at the price shown before each action.' : '创作、调整及下载按对应功能消耗积分，操作前会显示费用。' }}</p>
     </div>
-    <section v-if="info?.upgrade?.offers.length || info?.upgrade?.pendingOffer" class="upgrade-options">
-      <h2>{{ en ? 'Upgrade your membership' : '升级会员，继续创作' }}</h2>
+    <div v-if="info?.upgrade?.offers.length || hasPrepay || info?.canStop" ref="choices" class="membership-actions member-choices">
+      <button v-if="info?.upgrade?.offers.length" type="button" :disabled="busy" :aria-expanded="panel==='upgrade'" @click="panel = panel==='upgrade' ? undefined : 'upgrade'">{{ en ? 'Upgrade by paying the difference' : '补差价升级会员' }}</button>
+      <button v-if="hasPrepay || info?.canStop" type="button" :disabled="busy" :aria-expanded="panel==='prepay'" @click="panel = panel==='prepay' ? undefined : 'prepay'">{{ en ? 'One-time pass · Next period' : '一次性会员套餐 · 次月生效' }}</button>
+    </div>
+    <section v-if="panel==='prepay' && (hasPrepay || info?.canStop)" class="upgrade-options">
+      <p v-if="info?.canStop">{{ en ? 'Turn off renewal before prepaying to avoid duplicate charges.' : '为避免重复扣款，请先关闭自动续费，再购买下期套餐。' }}</p>
+      <template v-else-if="hasPrepay">
+        <h2>{{ en ? 'Pay now, start after expiry' : '现在付款，当前会员到期后生效' }}</h2>
+        <p>{{ en ? 'No automatic renewal. Quarterly prices include 5% off.' : '一次性付款，不自动续费。季卡价格已享 95 折。' }}</p>
+        <div class="membership-actions">
+          <button v-for="plan in [...(info?.wechatPrepaidPlans ?? []), ...(info?.wechatQuarterlyPlans ?? [])]" :key="plan.code" type="button" :disabled="busy || !passOptions.length" @click="choosePass(plan)">
+            {{ planName(plan.code) }} · {{ plan.code.endsWith('-quarterly') ? (en ? '3 months' : '3 个月') : (en ? '1 month' : '1 个月') }} · ${{ (plan.priceMinor / 100).toFixed(2) }}
+          </button>
+        </div>
+      </template>
+    </section>
+    <section v-if="(panel==='upgrade' && info?.upgrade?.offers.length) || info?.upgrade?.pendingOffer" class="upgrade-options">
+      <h2>{{ en ? 'Choose a higher tier' : '选择升级档位' }}</h2>
+      <p v-if="info?.provider==='wechat'">{{ en ? 'WeChat Pay · No automatic renewal' : '微信支付 · 升级后仍不自动续费' }}</p>
+      <p v-else>{{ info?.cancelAtEnd ? (en ? 'Automatic renewal stays off.' : '升级后保持关闭自动续费。') : (en ? 'Automatic renewal stays on at the new rate.' : '升级后按新档位自动续费。') }}</p>
       <p>{{ en ? 'Pay the tier difference and receive extra credits for this paid period. Your expiry date stays the same.' : '补两档差价，获得本期额外积分，订阅到期日保持不变。' }}</p>
       <div class="membership-actions">
         <button v-for="offer in info?.upgrade?.offers" :key="offer.plan" type="button" :disabled="busy" @click="openUpgrade(offer)">{{ en ? 'Upgrade to ' : '升级' }}{{ label(offer.plan, labels) }}{{ en ? '' : '会员' }} · $ {{ (offer.amountMinor / 100).toFixed(2) }}</button>
@@ -837,6 +881,7 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
     <p v-if="upgradeMessage" role="status">{{ upgradeMessage }}</p>
     <dialog v-if="upgradeOffer" ref="upgradeDialog" class="upgrade-dialog" :aria-label="en ? 'Confirm membership upgrade' : '确认会员升级'" @cancel.prevent="!busy && upgradeDialog?.close()" @close="upgradeOffer = undefined">
       <h2>{{ en ? 'Upgrade to ' : '升级为' }}{{ label(upgradeOffer.plan, labels) }}{{ en ? '' : '会员' }}</h2>
+      <p>{{ en ? 'Charged through your current Stripe subscription. You can review the payment method on the invoice if payment is required.' : '通过原 Stripe 订阅结算。如需手动付款，可在账单页查看可用支付方式。' }}</p>
       <div class="upgrade-comparison"><span>{{ label(upgradeOffer.fromPlan, labels) }}</span><span aria-hidden="true">→</span><strong>{{ label(upgradeOffer.plan, labels) }}</strong></div>
       <dl>
         <div><dt>{{ en ? 'Difference (tax included)' : '本次补差价（含税）' }}</dt><dd>$ {{ (upgradeOffer.amountMinor / 100).toFixed(2) }}</dd></div>
@@ -864,7 +909,8 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       <button v-if="info?.pendingCheckoutId" type="button" :disabled="busy" data-testid="cancel-membership-purchase" @click="cancelCheckout()">{{ info?.canCancelPurchase ? (en ? 'Cancel this purchase' : '取消本次购买') : info.status === 'cancel_requested' ? (en ? 'Check cancellation' : '核对取消结果') : (en ? 'Cancel order' : '取消订单') }}</button>
       <button v-if="info?.provider !== 'paypal' && ['past_due','unpaid','incomplete'].includes(info?.status ?? '')" :disabled="busy" @click="completePayment">{{ en ? 'Review unpaid invoice' : '查看待付账单' }}</button>
       <p v-if="info?.provider === 'paypal' && info?.status === 'past_due'">{{ en ? 'Check the subscription and payment method in your PayPal account, then refresh here.' : '请在 PayPal 账号中核对订阅及付款方式，然后刷新本站状态。' }}</p>
-      <button v-if="info?.canStop" :disabled="busy" @click="stopRenewal">{{ en ? 'Turn off automatic renewal' : '关闭自动续费' }}</button>
+      <button v-if="info?.canResumeRenewal && (info.provider === 'stripe' || info.provider === 'paypal')" type="button" :disabled="busy" @click="resumeRenewal">{{ en ? 'Resume automatic renewal' : '开启自动续费' }}</button>
+      <button v-else-if="info?.canStop && !info.cancelAtEnd" :disabled="busy" @click="stopRenewal">{{ en ? 'Turn off automatic renewal' : '关闭自动续费' }}</button>
       <button type="button" :disabled="busy" @click="unapprovedPayPal ? checkPayPalCheckout() : refresh()">{{ unapprovedPayPal ? (en ? 'Check PayPal payment status' : '刷新 PayPal 付款状态') : (en ? 'Refresh status' : '刷新订阅状态') }}</button>
     </div>
   </section>
@@ -936,6 +982,8 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
   .subscription-method-icon svg { width: 29px; height: 29px; }
   .subscription-method-text strong { font-size: 15px; }
 }
+.member-choices { margin-top: 22px; }
+.member-choices button[aria-expanded=true] { background:#fff2ed; border-color:#eb7769; color:#aa3f32; }
 .upgrade-options { border:1px solid #efd2c6; border-radius:16px; padding:22px; margin-top:20px; background:#fff6f1; }
 .upgrade-options h2 { margin:0; font-size:19px; }
 .upgrade-options p { font-size:13px; color:#88746d; }

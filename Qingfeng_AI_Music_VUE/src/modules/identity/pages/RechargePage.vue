@@ -29,7 +29,7 @@ let wechatReturnOwner: string | undefined
 const wechatReturnNotice = ref('')
 const creditPaymentReturn = !returnParams.has('membership') && ['checkout_session_id', 'checkout_cancelled', 'stripe_session_id', 'stripe_cancelled'].some(key => returnParams.has(key))
 const activeView = ref<'membership' | 'credits'>(creditPaymentReturn ? 'credits' : 'membership')
-const membershipState = ref<{ planLabel: string; paidUntil?: string; status?: string; canUpgrade?: boolean }>()
+const membershipState = ref<{ planLabel: string; paidUntil?: string; status?: string; canUpgrade?: boolean; canPrepay?: boolean }>()
 const monthlyMembership = ref<InstanceType<typeof MonthlyMembership>>()
 const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
 const displayName = computed(() => logtoState.value.name || accountState.value.name || (en.value ? 'Music creator' : '音乐创作者'))
@@ -628,7 +628,8 @@ onUnmounted(() => { ++refreshRun; ++paypalAttempt; if(quoteTimer !== undefined)c
       </div>
       <div class="account-credits"><span>{{ en ? 'Available credits' : '当前积分' }}</span><strong>{{ balance === null ? '—' : balance }}</strong></div>
       <div class="recharge-shortcuts">
-        <button v-if="membershipState?.canUpgrade" type="button" class="topup-shortcut" @click="activeView = 'membership'; monthlyMembership?.openUpgrade()">{{ en ? 'Upgrade membership' : '升级会员' }}</button>
+        <button v-if="membershipState?.canUpgrade" type="button" class="topup-shortcut" @click="activeView = 'membership'; monthlyMembership?.openUpgrade()">{{ en ? 'Upgrade by paying the difference' : '补差价升级会员' }}</button>
+        <button v-if="membershipState?.canPrepay" type="button" class="topup-shortcut" @click="activeView = 'membership'; monthlyMembership?.openPrepay()">{{ en ? 'One-time pass · Next period' : '一次性会员套餐 · 次月生效' }}</button>
         <button type="button" class="topup-shortcut" @click="activeView = 'credits'"><span aria-hidden="true">＋</span>{{ en ? 'Buy extra credits' : '单独购买积分' }}</button>
         <button v-if="props.embedded" class="order-management" type="button" @click="emit('orders')"><NavIcon name="orders" />{{ en ? 'My orders' : '订单管理' }}</button>
         <RouterLink v-else class="order-management" to="/account/orders"><NavIcon name="orders" />{{ en ? 'My orders' : '订单管理' }}</RouterLink>

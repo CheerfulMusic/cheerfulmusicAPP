@@ -474,6 +474,7 @@ it('confirms the $16 upgrade, sends server period identifiers once and refreshes
   try {
     await settle()
     paid.mockClear()
+    root.querySelector<HTMLButtonElement>('.member-choices button')!.click();await settle()
     root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click()
     await settle()
     expect(root.querySelector('dialog')?.textContent).toContain('16.00')
@@ -509,7 +510,8 @@ it('does not enable a new upgrade payment for an older server quote without an i
     .mockResolvedValueOnce({amountMinor:1600,baseAmountMinor:1600,taxMinor:0})
   const root=document.createElement('div'),app=createApp(MonthlyMembership)
   try {
-    app.mount(root);await settle();root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click()
+    app.mount(root);await settle();root.querySelector<HTMLButtonElement>('.member-choices button')!.click();await settle()
+    root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click()
     await settle();await settle()
     expect(root.querySelector<HTMLButtonElement>('.upgrade-pay')?.disabled).toBe(true)
     expect(request.mock.calls.some(c=>c[0]==='app/stripe/membership/upgrade')).toBe(false)
@@ -603,7 +605,7 @@ it('requires confirmation before re-enabling Stripe renewal and keeps the paid e
   app.mount(root)
   try {
     await settle()
-    const restore = [...root.querySelectorAll('button')].find(button => /重新开启自动续费|Resume automatic renewal/.test(button.textContent ?? ''))
+    const restore = [...root.querySelectorAll('button')].find(button => /开启自动续费|Resume automatic renewal/.test(button.textContent ?? ''))
     expect(restore).toBeDefined()
     restore!.click()
     expect(request).toHaveBeenCalledTimes(1)
@@ -611,7 +613,7 @@ it('requires confirmation before re-enabling Stripe renewal and keeps the paid e
     await settle()
     expect(request.mock.calls[1]?.slice(0, 2)).toEqual(['app/stripe/membership/resume-renewal', 'POST'])
     expect(root.textContent).toContain('2027')
-    expect(root.textContent).not.toMatch(/重新开启自动续费|Resume automatic renewal/)
+    expect(root.textContent).not.toMatch(/开启自动续费|Resume automatic renewal/)
   } finally {
     confirm.mockRestore()
     app.unmount()
@@ -795,7 +797,7 @@ it('requires PayPal consent before scheduling the same plan after the paid perio
   app.mount(root)
   try {
     await settle()
-    const restore=Array.from(root.querySelectorAll('button')).find(b=>b.textContent?.includes('重新开启自动续费'))!
+    const restore=Array.from(root.querySelectorAll('button')).find(b=>b.textContent?.includes('开启自动续费'))!
     restore.click()
     expect(request).toHaveBeenCalledTimes(1)
     restore.click()

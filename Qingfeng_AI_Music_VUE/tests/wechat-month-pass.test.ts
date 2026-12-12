@@ -100,7 +100,8 @@ it('retains current paid rights, shows manual renewal and sends a one-off upgrad
   const root=document.createElement('div'),app=createApp(MonthlyMembership);app.mount(root);await flush()
   expect(root.textContent).toContain('微信续购一个月')
   expect(root.textContent).not.toContain('关闭自动续费')
-  root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click();await flush()
+  root.querySelector<HTMLButtonElement>('.member-choices button')!.click();await flush()
+    root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click();await flush()
   expect(request).toHaveBeenCalledWith('app/wechat/quote','POST',{kind:'UPGRADE',plan:'standard',periodRef:'period-a'},30000)
   expect(root.querySelector('.wechat-quote')?.textContent).toContain('115.20')
   app.unmount()
@@ -249,15 +250,34 @@ it.each(['card','apple_pay','paypal'])('sends the confirmed one-time quarter and
     .mockImplementationOnce(()=>new Promise(()=>{}))
   const root=document.createElement('div'),app=createApp(MonthlyMembership)
   app.mount(root);await flush()
+  expect(root.querySelector('.pass-methods')).toBeNull()
+  root.querySelector<HTMLButtonElement>('.member-choices button')!.click();await flush()
+  root.querySelector<HTMLButtonElement>('.upgrade-options button')!.click();await flush()
   const radio=root.querySelector<HTMLInputElement>('.pass-methods input[value="'+method+'"]')!
   radio.checked=true
   radio.dispatchEvent(new Event('change',{bubbles:true}))
   await flush()
-  const button=Array.from(root.querySelectorAll('button')).find(b=>b.textContent?.includes('28.22'))!
+  const button=root.querySelector<HTMLButtonElement>('[data-testid=confirm-pass]')!
   button.click();button.click();await flush()
   expect(request).toHaveBeenCalledTimes(2)
   expect(request).toHaveBeenLastCalledWith('app/membership/passes','POST',{
     plan:'basic-quarterly',paymentMethod:method,giftConversion:false,amountMinor:2822,expectedBoundary:boundary,
   },30000)
+  app.unmount()
+})
+
+it('quotes quarterly passes in USD before showing payment channels', async()=>{
+  request.mockResolvedValueOnce({available:true,plans:[{code:'basic',priceMinor:990,credits:100}],
+    passMethods:['card','apple_pay','paypal','wechat_pay'],
+    wechatQuarterlyPlans:[{code:'basic-quarterly',priceMinor:2822,credits:100}]})
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await flush()
+  expect(root.textContent).not.toContain('一次性会员套餐')
+  root.querySelectorAll<HTMLButtonElement>('.billing-options button')[1]!.click();await flush()
+  expect(root.querySelector('.membership-price')?.textContent).toContain('28.22')
+  expect(root.querySelector('.pass-methods')).toBeNull()
+  root.querySelector<HTMLButtonElement>('.subscribe-button')!.click();await flush()
+  expect(root.querySelectorAll('.pass-methods input')).toHaveLength(4)
+  expect(request).toHaveBeenCalledTimes(1)
   app.unmount()
 })
