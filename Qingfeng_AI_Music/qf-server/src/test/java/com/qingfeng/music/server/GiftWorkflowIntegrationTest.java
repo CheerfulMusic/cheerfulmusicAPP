@@ -29,6 +29,8 @@ class GiftWorkflowIntegrationTest {
  @Autowired TaskMapper tasks;
  @Autowired JdbcTemplate jdbc;
  @Autowired MediaService media;
+ @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+ com.qingfeng.music.server.payment.CoverMembershipAccess coverMembership;
  record Session(HttpClient client,String csrf){}
  String text(HttpResponse<byte[]> response){return new String(response.body(),StandardCharsets.UTF_8);}
  String field(String json,String key){var m=Pattern.compile("\""+key+"\"\\s*:\\s*\"([^\"]+)\"").matcher(json);assertTrue(m.find(),"缺少"+key);return m.group(1);}
@@ -575,7 +577,15 @@ private String albumRelease(Session s,String work,String title)throws Exception 
   } finally { paint.dispose(); }
   var encoded=new java.io.ByteArrayOutputStream();javax.imageio.ImageIO.write(pixels,"png",encoded);
   String boundary="CoverBoundary";byte[] prefix=("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../../private.svg\"\r\nContent-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8),suffix=("\r\n--"+boundary+"--\r\n").getBytes(StandardCharsets.UTF_8);byte[] image=encoded.toByteArray();var body=ByteBuffer.allocate(prefix.length+image.length+suffix.length).put(prefix).put(image).put(suffix).array();
-  var uploaded=a.client().send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/app/works/"+w+"/covers")).header("X-XSRF-TOKEN",a.csrf()).header("Content-Type","multipart/form-data; boundary="+boundary).POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),HttpResponse.BodyHandlers.ofByteArray());assertEquals(200,uploaded.statusCode(),text(uploaded));String cover=field(text(uploaded),"id");
+  String coverPath="/api/app/works/"+w+"/covers";
+  var uploadRequest=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+coverPath)).header("X-XSRF-TOKEN",a.csrf()).header("Content-Type","multipart/form-data; boundary="+boundary).POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+  assertEquals(403,a.client().send(uploadRequest,HttpResponse.BodyHandlers.discarding()).statusCode());
+  String candidate=UUID.randomUUID().toString();
+  assertEquals(403,call(a,"PUT",coverPath+"/selection","{\"coverId\":\""+candidate+"\",\"expectedVersion\":0}").statusCode());
+  assertEquals(403,call(a,"POST",coverPath+"/edits","{\"sourceId\":\""+candidate+"\",\"requestKey\":\""+candidate+"\",\"prompt\":\"Blue cover\"}").statusCode());
+  String owner=jdbc.queryForObject("SELECT owner_id FROM music_work WHERE id=?",String.class,w);
+  org.mockito.Mockito.doReturn(true).when(coverMembership).allowed(owner);
+  var uploaded=a.client().send(uploadRequest,HttpResponse.BodyHandlers.ofByteArray());assertEquals(200,uploaded.statusCode(),text(uploaded));String cover=field(text(uploaded),"id");
   assertEquals(404,call(other,"GET","/api/app/works/"+w+"/covers/"+cover,null).statusCode());assertEquals(401,call(null,"GET","/api/app/works/"+w+"/covers/"+cover,null).statusCode());assertEquals(200,call(a,"PUT","/api/app/works/"+w+"/covers/selection","{\"coverId\":\""+cover+"\",\"expectedVersion\":0}").statusCode());
   String token=share(a,w,r,audio),publicPath="/api/public/gifts/"+token+"/cover";var publicCover=call(null,"GET",publicPath,null);assertEquals(200,publicCover.statusCode());assertEquals("image/jpeg",publicCover.headers().firstValue("Content-Type").orElse(""));assertEquals("nosniff",publicCover.headers().firstValue("X-Content-Type-Options").orElse(""));assertEquals(1024,javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(publicCover.body())).getWidth());
   String request = "{\"assetId\":\"" + audio + "\",\"revisionId\":\"" + r + "\",\"publicSong\":true}";

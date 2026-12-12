@@ -15,6 +15,7 @@ import com.qingfeng.music.lyrics.api.LyricsApi;
 import com.qingfeng.music.lyrics.application.InspirationRewriteService;
 import com.qingfeng.music.media.api.MediaApi;
 import com.qingfeng.music.server.hotsong.HotSongService;
+import com.qingfeng.music.server.payment.CoverMembershipAccess;
 import com.qingfeng.music.server.query.WorkLibraryQuery;
 import com.qingfeng.music.server.query.WorkSearchEvidence;
 import com.qingfeng.music.work.api.WorkApi;
@@ -28,6 +29,7 @@ public final class AgentLibraryActions implements AgentApplicationActions {
     private final MediaApi media;
     private final GenerationApi generation;
     private final CoverApi covers;
+    private final CoverMembershipAccess coverMembership;
     private final ConversationService conversations;
     private final HotSongService hot;
     private final InspirationRewriteService inspiration;
@@ -35,16 +37,12 @@ public final class AgentLibraryActions implements AgentApplicationActions {
     private final TransactionOperations transactions;
     private final ObjectMapper json = new ObjectMapper();
     public AgentLibraryActions(WorkApi works, LyricsApi lyrics, MediaApi media, GenerationApi generation,
-                               CoverApi covers, ConversationService conversations, HotSongService hot,
-                               InspirationRewriteService inspiration) {
-        this(works,lyrics,media,generation,covers,conversations,hot,inspiration,TransactionOperations.withoutTransaction());
-    }
-    public AgentLibraryActions(WorkApi works, LyricsApi lyrics, MediaApi media, GenerationApi generation,
-                               CoverApi covers, ConversationService conversations, HotSongService hot,
+                               CoverApi covers, CoverMembershipAccess coverMembership, ConversationService conversations, HotSongService hot,
                                InspirationRewriteService inspiration, TransactionOperations transactions) {
         this.transactions=transactions;
         this.works=works; this.lyrics=lyrics; this.media=media; this.generation=generation;
         this.covers=covers; this.conversations=conversations; this.hot=hot; this.inspiration=inspiration;
+        this.coverMembership=coverMembership;
     }
     public AgentLibraryActions withLibrary(com.qingfeng.music.server.query.WorkLibraryQuery library) { this.library=library; return this; }
     public List<Capability> capabilities() { return List.of(
@@ -205,17 +203,22 @@ public final class AgentLibraryActions implements AgentApplicationActions {
             }
             case "list_covers" -> listCovers(owner,work);
             case "select_cover" -> {
+                coverMembership.require(owner);
                 String cover=selectedId(owner,conversation,args,"coverId","covers",id);
                 var state=covers.state(owner,id); covers.select(owner,id,cover,state.version());
                 yield ok(action,"已选用这张封面。");
             }
             case "edit_cover" -> {
+                coverMembership.require(owner);
                 var state=covers.state(owner,id); String source=value(args,"sourceId",state.currentCoverId());
                 if (source==null) yield new Result("请先上传或选用一张封面，再描述希望怎样修改。","covers",List.of(),List.of(new Command("上传封面","cover:"+id,"upload")),null);
                 var edit=covers.edit(owner,id,source,required(args,"prompt",1000),key);
                 yield new Result("封面修改任务已提交，可查询封面列表查看处理状态。","covers",List.of(new Item(edit.id(),"封面修改",edit.status(),Map.of("workId",id,"status",edit.status()))),List.of(send("查看封面","查看作品 "+id+" 的封面")),action);
             }
-            case "upload_cover","upload_audio" -> new Result("请选择需要上传的"+(action.equals("upload_cover")?"封面图片":"歌曲音频")+"。","upload",List.of(),List.of(new Command("选择文件",(action.equals("upload_cover")?"cover:":"audio:")+id,"upload")),action);
+            case "upload_cover","upload_audio" -> {
+                if ("upload_cover".equals(action)) coverMembership.require(owner);
+                yield new Result("请选择需要上传的"+(action.equals("upload_cover")?"封面图片":"歌曲音频")+"。","upload",List.of(),List.of(new Command("选择文件",(action.equals("upload_cover")?"cover:":"audio:")+id,"upload")),action);
+            }
             case "list_tasks" -> listTasks(owner,work);
             case "retry_archive" -> { generation.retryArchive(owner,id,required(args,"taskId",80)); yield ok(action,"已请求重新归档音频，可查看任务状态。"); }
             case "close_checking" -> {

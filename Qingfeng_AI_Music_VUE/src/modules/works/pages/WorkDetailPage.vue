@@ -122,14 +122,30 @@ function sectionAdopted(){giftStage.value=false;shared.value=false;mediaRefresh.
 const artwork=computed(()=>coverUrl(work.value?.id||'',covers.value?.currentCoverId))
 const publicationCoverReady = ref(false)
 const coverNotice = ref('')
+const coverMembershipRequired = ref(false)
 function updateCover(value: CoverState) {
   if (!covers.value || value.version >= covers.value.version) covers.value = value
 }
-function openCover(){coverNotice.value='';coverOpen.value=true}
+async function openCover() {
+  const id = work.value?.id
+  if (!id) return
+  const turn = sequence
+  coverNotice.value = ''
+  coverMembershipRequired.value = false
+  try {
+    const state = await loadCovers(id)
+    if (turn !== sequence || work.value?.id !== id) return
+    updateCover(state)
+    if (state.canChangeCover) coverOpen.value = true
+    else coverMembershipRequired.value = true
+  } catch {
+    if (turn === sequence && work.value?.id === id) coverNotice.value = '暂时无法确认封面更换权限，请重试。'
+  }
+}
 function coverSaved() {
   coverNotice.value = visibleRelease.value ? '封面已更新并同步。' : '封面已保存。'
 }
-watch(() => work.value?.id, () => { coverNotice.value = '' })
+watch(() => work.value?.id, () => { coverNotice.value = ''; coverMembershipRequired.value = false })
 watch(asset,value=>{if(value&&listenAfterLoad.value){listenAfterLoad.value=false;void viewGeneratedMusic()}})
 const currentStep=computed(()=>shared.value?4:giftStage.value?3:asset.value||pendingTask.value||quickJourney.value?2:1)
 const playingSettings = computed(() => songSettings(asset.value, tasks.value))
@@ -789,9 +805,13 @@ async function backToStory(){
     <div v-if="finalizationIntent && finalizationNotice" class="notice finalization-notice">
       <p role="status"><strong>{{ publicationVersionLabel(finalizationIntent.assetId, '本次选定的版本') }}</strong> · {{ t(finalizationNotice) }}</p>
       <button v-if="finalizationPending" type="button" class="button secondary" :disabled="publicationBusy" @click="cancelPendingFinalization">{{ t('取消本次发布') }}</button>
-      <button v-else-if="finalizationIntent.state==='COVER_REJECTED'" type="button" class="button secondary" @click="coverOpen=true">{{ t('更换封面') }}</button>
+      <button v-else-if="finalizationIntent.state==='COVER_REJECTED'" type="button" class="button secondary" @click="openCover">{{ t('更换封面') }}</button>
     </div>
     <p v-if="coverNotice" class="save-info" role="status">{{ t(coverNotice) }}</p>
+    <p v-if="coverMembershipRequired" class="save-info" role="status">
+      {{ t('更换封面需要有效的标准会员（US$25.90/月）或更高档会员。') }}
+      <RouterLink to="/recharge">{{ t('查看会员方案') }}</RouterLink>
+    </p>
     <MusicSettingsSnapshot v-if="playingSettings" :work-id="work.id" :task-id="playingSettings.id"/>
     <SectionEditor v-if="asset" ref="sectionEditor" :key="work.id" :work="work" :asset="asset" :title="playbackTitle" :cover="artwork" :tasks="tasks" :open="sectionOpen" :hint="sectionHint" @close="sectionOpen=false" @refresh="refreshTasks" @adopted="sectionAdopted"/>
     <MusicSettingsPanel v-if="remake" :work="work" :remake="remake" :busy="submitting" :submit-error="remakeError"

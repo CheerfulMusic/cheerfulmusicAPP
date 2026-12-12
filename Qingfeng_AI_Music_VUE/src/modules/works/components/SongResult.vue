@@ -137,7 +137,7 @@ async function saveTitle() {
       <button class="result-play" :aria-label="player.current?.id===asset.id&&(player.playing||player.starting)?t('暂停'):t('试听歌曲')" @click="play">
         <span aria-hidden="true"><PlaybackIcon :playing="player.current?.id===asset.id&&(player.playing||player.starting)"/></span>
       </button>
-      <button type="button" class="cover-change" aria-haspopup="dialog" @click="withMusicAccess(() => $emit('cover'))">{{ t('更换封面') }}</button>
+      <button type="button" class="cover-change" @click="$emit('cover')">{{ t('更换封面') }}</button>
     </div>
     <div class="song-result-copy">
       <p v-if="memberMusicLocked" role="status">{{ t('自己的歌曲可免费试听。调整或下载歌曲需要有效会员。') }} <a href="/recharge">{{ t('查看会员方案') }}</a></p>

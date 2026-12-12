@@ -201,6 +201,8 @@ class InviteGateIntegrationTest {
     @Autowired ArtistProfileService artistProfiles;
     @Autowired SharingApi sharing;
     @Autowired CreditsLedger credits;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.qingfeng.music.server.payment.CoverMembershipAccess coverMembership;
 
     @Test void sharedSongIsReadableWithoutInvitationOrSessionButOwnerRoutesStayPrivate() throws Exception {
         var owner = browser(); assertEquals(200, enter(owner).statusCode());
@@ -215,6 +217,8 @@ class InviteGateIntegrationTest {
         String asset = field(upload(owner, csrf, base + "/audio", "audio/wav", "sample.wav", wav.array()).body(), "id");
         var image = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(48,48,java.awt.image.BufferedImage.TYPE_INT_RGB), "png", image);
+        String creator = jdbc.queryForObject("SELECT owner_id FROM music_work WHERE id=?", String.class, work);
+        org.mockito.Mockito.doReturn(true).when(coverMembership).allowed(creator);
         String cover = field(upload(owner, csrf, base + "/covers", "image/png", "cover.png", image.toByteArray()).body(), "id");
         assertEquals(200, send(owner.http(), "PUT", base + "/covers/selection", "{\"coverId\":\"" + cover + "\",\"expectedVersion\":0}", csrf).statusCode());
         String token = field(send(owner.http(), "POST", base + "/shares", "{\"revisionId\":\"" + revision + "\",\"assetId\":\"" + asset + "\"}", csrf).body(), "token");
@@ -341,6 +345,7 @@ class InviteGateIntegrationTest {
         byte[] secondBytes = wav(7);
         String first = media.importAudio(creator, work, new java.io.ByteArrayInputStream(firstBytes)).id();
         String second = media.importAudio(creator, work, new java.io.ByteArrayInputStream(secondBytes)).id();
+        org.mockito.Mockito.doReturn(true).when(coverMembership).allowed(creator);
         String cover = field(upload(owner, csrf, "/api/app/works/" + work + "/covers", "image/png", "cover.png",
                 image.toByteArray()).body(), "id");
         String releasePath = mine + "/releases/" + work;

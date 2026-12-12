@@ -99,7 +99,7 @@ final class WeChatPurchases {
             require(db.queryForList("SELECT id FROM paypal_membership_checkout WHERE owner_id=? AND active_owner=?",owner,owner).isEmpty(),
                 "请先确认 PayPal 已关闭续费 / Confirm PayPal cancellation first");
     }
-    private String currentPlan(String owner,MembershipCreditPeriods.Period period) {
+    String currentPlan(String owner,MembershipCreditPeriods.Period period) {
         var codes=new ArrayList<>(db.queryForList("SELECT q.plan_code FROM wechat_payment_quote q JOIN payment_order o ON o.id=q.order_id WHERE q.owner_id=? AND q.period_ref=? AND q.kind='UPGRADE' AND o.status='PAID' AND q.unfunded=FALSE ORDER BY q.usd_minor DESC,q.created_at DESC",String.class,owner,period.invoice()));
         if(MembershipChannelReservations.installed(db,"stripe_membership_upgrade"))
             codes.addAll(db.queryForList("SELECT to_plan FROM stripe_membership_upgrade WHERE owner_id=? AND period_ref=? AND state='PAID'",String.class,owner,period.invoice()));

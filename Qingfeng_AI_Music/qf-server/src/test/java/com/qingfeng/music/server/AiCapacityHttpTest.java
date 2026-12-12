@@ -66,6 +66,8 @@ class AiCapacityHttpTest {
     @Autowired IdentityApi identity;
     @Autowired WorkApi works;
     @Autowired CoverService covers;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.qingfeng.music.server.payment.CoverMembershipAccess coverMembership;
     @Autowired CreditsLedger credits;
     @Autowired Stubs stubs;
     @Autowired JdbcAiWorkQueue queue;
@@ -77,6 +79,7 @@ class AiCapacityHttpTest {
     @Test void asyncTextPhotoCoverAndChatUseTheNormalHttpEntryPoints() throws Exception {
         int priorTexts = stubs.textCalls.get(), priorChats = stubs.chatCalls.get();
         Creator writer = creator(), photographer = creator(), artist = creator(), chatter = creator();
+        org.mockito.Mockito.doReturn(true).when(coverMembership).allowed(artist.id());
         String textKey = key(), photoKey = key(), coverKey = key(), messageKey = key();
         String textRoute = lyrics(writer) + "/generate";
         String photoRoute = lyrics(photographer) + "/generate-photo";

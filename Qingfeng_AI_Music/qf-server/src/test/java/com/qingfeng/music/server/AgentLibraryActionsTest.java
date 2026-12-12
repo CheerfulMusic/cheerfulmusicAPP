@@ -30,7 +30,9 @@ class AgentLibraryActionsTest {
     GenerationApi generation=mock(GenerationApi.class);CoverApi covers=mock(CoverApi.class);
     ConversationService conversations=mock(ConversationService.class);HotSongService hot=mock(HotSongService.class);
     InspirationRewriteService inspiration=mock(InspirationRewriteService.class);
-    AgentLibraryActions actions=new AgentLibraryActions(works,lyrics,media,generation,covers,conversations,hot,inspiration);
+    com.qingfeng.music.server.payment.CoverMembershipAccess coverMembership=mock(com.qingfeng.music.server.payment.CoverMembershipAccess.class);
+    AgentLibraryActions actions=new AgentLibraryActions(works,lyrics,media,generation,covers,coverMembership,conversations,hot,inspiration,
+            org.springframework.transaction.support.TransactionOperations.withoutTransaction());
     AgentLibraryActionsTest(){
         when(conversations.current("owner")).thenReturn(new Conversation("C","owner","W",NOW,NOW));
         when(conversations.state("owner","C")).thenReturn(new ConversationState("C","{\"style\":\"旧曲风\",\"revisionId\":\"old\"}",5));
@@ -219,6 +221,14 @@ class AgentLibraryActionsTest {
     @Test void noSourceCoverRequestsUploadInsteadOfSubmittingAi(){
         when(covers.state("owner","W")).thenReturn(new CoverApi.State(null,0,List.of(),List.of(),true));
         var result=run("edit_cover",Map.of("prompt","改成蓝色"));assertNull(result.action());assertEquals("upload",result.commands().get(0).kind());
+        verify(covers,never()).edit(any(),any(),any(),any(),any());
+    }
+    @Test void coverChangesRequireMembershipInChat(){
+        doThrow(new DomainException("MEMBERSHIP_REQUIRED","Membership required")).when(coverMembership).require("owner");
+        for (String action : List.of("select_cover", "edit_cover", "upload_cover")) {
+            assertEquals("MEMBERSHIP_REQUIRED", assertThrows(DomainException.class, () -> run(action, Map.of())).code());
+        }
+        verify(covers,never()).select(any(),any(),any(),anyLong());
         verify(covers,never()).edit(any(),any(),any(),any(),any());
     }
     @Test void discoveredSamplesAreExplicitAndUseOnlyExistingWhitelist(){

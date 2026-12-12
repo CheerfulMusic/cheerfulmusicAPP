@@ -2409,6 +2409,8 @@ export const english: Record<string, string> = {
   "应用设置": "Apply settings",
   "应用设置不会生成歌曲；确认后再选择重新谱曲。": "Applying settings does not generate a song. Choose another arrangement when you are ready.",
   "更换封面": "Change cover",
+  "更换封面需要有效的标准会员（US$25.90/月）或更高档会员。": "Changing a cover requires an active Standard membership (US$25.90/month) or higher.",
+  "暂时无法确认封面更换权限，请重试。": "We couldn’t check your cover editing access. Please try again.",
   "当前封面": "Current cover",
   "正在读取封面…": "Loading cover…",
   "这次创作已撤销": "This generation was cancelled",

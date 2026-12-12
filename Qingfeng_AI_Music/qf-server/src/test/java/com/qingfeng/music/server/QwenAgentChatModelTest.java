@@ -72,7 +72,8 @@ class QwenAgentChatModelTest {
 
     @Test void completeApplicationCatalogAndCurrentLyricsFitTheReservedPromptBudget() throws Exception {
         List<AgentApplicationActions> applications=List.of(
-                new com.qingfeng.music.server.agent.AgentLibraryActions(null,null,null,null,null,null,null,null),
+                new com.qingfeng.music.server.agent.AgentLibraryActions(null,null,null,null,null,null,null,null,null,
+                        org.springframework.transaction.support.TransactionOperations.withoutTransaction()),
                 new com.qingfeng.music.server.agent.AgentStudioActions(null,null,null,null,null,null,null),
                 new com.qingfeng.music.server.agent.AgentAccountActions(null,null,null,null,null,null,null,null,null,null),
                 new com.qingfeng.music.server.agent.retrieval.SemanticRetrievalActions(null,null,null));
