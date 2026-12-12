@@ -286,8 +286,7 @@ class WeChatPurchasesTest {
         assertThrows(ResponseStatusException.class,()->quote("MONTH","basic-quarterly",null,null));
     }
 
-    @ParameterizedTest @ValueSource(strings={"wechat_pay","paypal","apple_pay","card"})
-    void giftConversionChargesTheFullPriceAndPreservesTheGiftExpiry(String method) throws Exception {
+    private void installBasicGift() throws Exception {
         migrate("V92__usd_membership_passes.sql");
         migrate("V71__manual_user_entitlements.sql");
         db.update("""
@@ -300,6 +299,34 @@ class WeChatPurchasesTest {
             INSERT INTO membership_gift(operation_id,owner_id,plan_code,starts_at,ends_at)
             SELECT request_id,owner_id,plan_code,starts_at,ends_at FROM ops_user_entitlement_operation WHERE request_id='gift'
             """);
+    }
+    @ParameterizedTest @ValueSource(strings={"basic","basic-quarterly"})
+    void resumeOriginalWechatQrDuringGiftMembership(String plan) throws Exception {
+        migrate("V84__annual_membership_credit_windows.sql");
+        installBasicGift();
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        purchases=new WeChatPurchases(db,tx,ledger,gateway,rates,new PaymentCatalog(env),env);
+        var service=qrService();
+        var offer=quote("MONTH",plan,"basic".equals(plan)?"gift-conversion":null,null);
+        String id=(String)offer.get("quoteId");
+        when(gateway.createRechargeWeChatQr(eq(id),anyMap())).thenAnswer(c->{
+            var intent=qrIntent(id,"requires_action");
+            when(gateway.retrievePaymentIntent(intent.path("id").asString())).thenReturn(intent);
+            return intent;
+        });
+        var first=service.createWeChat(a,id);
+        var resumed=service.resume(a,id);
+        assertEquals(id,resumed.get("orderId"));
+        assertEquals("PENDING",resumed.get("status"));
+        assertEquals("wechat_pay",resumed.get("paymentMethod"));
+        assertNotNull(first.get("wechatQrData"));
+        assertEquals(first.get("wechatQrData"),resumed.get("wechatQrData"));
+        verify(gateway,times(1)).createRechargeWeChatQr(eq(id),anyMap());
+        assertEquals(0,ledger.balance("a"));
+    }
+    @ParameterizedTest @ValueSource(strings={"wechat_pay","paypal","apple_pay","card"})
+    void giftConversionChargesTheFullPriceAndPreservesTheGiftExpiry(String method) throws Exception {
+        installBasicGift();
         var expiry=db.queryForObject("SELECT ends_at FROM membership_gift WHERE operation_id='gift'",Timestamp.class).toInstant();
         assertEquals(0,ledger.balance("a"));
         assertEquals(expiry,Instant.parse((String)quote("MONTH","basic",null,null).get("startsAt")));
