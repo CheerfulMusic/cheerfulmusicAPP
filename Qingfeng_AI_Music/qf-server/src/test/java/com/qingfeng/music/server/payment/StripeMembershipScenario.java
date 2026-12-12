@@ -1,6 +1,7 @@
 package com.qingfeng.music.server.payment;
 
 import com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger;
+import com.qingfeng.music.infrastructure.persistence.credits.MembershipCreditPeriods;
 import com.qingfeng.music.server.security.CreatorPrincipal;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -143,7 +144,10 @@ final class StripeMembershipScenario {
             }
             case "/checkout/sessions/cs_member": return session();
             case "/subscriptions/sub_member": {
-                if ("POST".equals(method)) {assertEquals("true",fields.get("cancel_at_period_end")); stopped=true;}
+                if ("POST".equals(method)) {
+                    assertTrue(Set.of("true","false").contains(fields.get("cancel_at_period_end")));
+                    stopped=Boolean.parseBoolean(fields.get("cancel_at_period_end"));
+                }
                 if ("DELETE".equals(method)) {
                     assertEquals(Map.of("invoice_now","false","prorate","false"),fields);
                     subscriptionState="canceled";stopped=false;
@@ -500,6 +504,29 @@ final class StripeMembershipScenario {
         assertTrue(ledger.membershipPeriods().active("a").isEmpty());assertEquals(0,ledger.balance("a"));
         assertEquals(1188,db.queryForObject("SELECT refund_minor FROM stripe_membership_payment",Long.class));
         service.verifyInvoice("in_first").apply().run();assertEquals(0,ledger.balance("a"));
+    }
+
+    void resumeRenewalWhilePaidAndRejectWhenNextPeriodAlreadyPurchased() {
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+            new org.springframework.core.io.ClassPathResource("db/migration/V16__payment_orders.sql")).execute(db.getDataSource());
+        var service=service();var owner=new CreatorPrincipal("a");
+        service.create(owner,"basic");completed=true;
+        service.verifyInvoice("in_first").apply().run();
+        var paid=ledger.membershipPeriods().active("a").orElseThrow();
+        service.cancel(owner);
+        service.reconcileDue(i->fail("The paid invoice is already recorded"));
+        assertEquals(true,service.status(owner,true).get("canResumeRenewal"));
+        service.resumeRenewal(owner);
+        var resumed=service.status(owner,true);
+        assertEquals(false,resumed.get("cancelAtEnd"));
+        assertEquals(paid.end().toString(),resumed.get("paidUntil"));
+        assertEquals(100,ledger.balance("a"));
+        service.cancel(owner);
+        var next=paid.end();
+        ledger.membershipPeriods().open("a",new MembershipCreditPeriods.Period("fixture-next","fixture-sub","basic",
+            next,next.plusSeconds(86400),100,990,"USD"));
+        assertThrows(ResponseStatusException.class,()->service.resumeRenewal(owner));
+        assertEquals(true,service.status(owner,true).get("cancelAtEnd"));
     }
 
     void inclusivePaymentKeepsTheWebsiteTotalAndPaidRightsAfterStoppingRenewal() {

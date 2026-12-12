@@ -215,9 +215,10 @@ public final class StripeCheckoutGateway {
         return get("/subscriptions/" + safeId(id), null);
     }
 
-    JsonNode stopRenewal(String id) {
+    JsonNode setRenewal(String id, boolean enabled, long revision) {
         verifyAccount();
-        return post("/subscriptions/" + safeId(id), Map.of("cancel_at_period_end", "true"), "membership-stop:" + id);
+        return post("/subscriptions/" + safeId(id), Map.of("cancel_at_period_end", Boolean.toString(!enabled)),
+            "membership-renewal:" + id + ":" + enabled + ":" + revision);
     }
 
     JsonNode finishRefundedCancellation(String id) {

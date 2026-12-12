@@ -105,6 +105,14 @@ public class StripePaymentController {
         return memberships.status(creator,payments.membershipSalesAllowed(creator));
     }
 
+    @PostMapping("/api/app/stripe/membership/resume-renewal")
+    public Map<String,Object> resumeRenewal(@AuthenticationPrincipal CreatorPrincipal creator) {
+        if(!payments.membershipSalesAllowed(creator))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE);
+        memberships.resumeRenewal(creator);
+        return memberships.status(creator,true);
+    }
+
     @PostMapping("/api/app/stripe/membership/checkout/{id}/cancel")
     public Map<String,Object> cancelCheckout(@AuthenticationPrincipal CreatorPrincipal creator,@PathVariable java.util.UUID id) {
         boolean cancelled=memberships.cancelCheckout(creator,id);

@@ -593,6 +593,31 @@ it('reports end-of-period cancellation while continuing to display the paid peri
   app.unmount()
 })
 
+it('requires confirmation before re-enabling Stripe renewal and keeps the paid end date', async () => {
+  const status = {available: true, provider: 'stripe', status: 'active', plan: 'basic', paidUntil: '2027-01-02T00:00:00Z'}
+  request.mockResolvedValueOnce({...status, cancelAtEnd: true, canResumeRenewal: true})
+    .mockResolvedValueOnce({...status, cancelAtEnd: false, canStop: true})
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  const root = document.createElement('div')
+  const app = createApp(MonthlyMembership)
+  app.mount(root)
+  try {
+    await settle()
+    const restore = [...root.querySelectorAll('button')].find(button => /重新开启自动续费|Resume automatic renewal/.test(button.textContent ?? ''))
+    expect(restore).toBeDefined()
+    restore!.click()
+    expect(request).toHaveBeenCalledTimes(1)
+    restore!.click()
+    await settle()
+    expect(request.mock.calls[1]?.slice(0, 2)).toEqual(['app/stripe/membership/resume-renewal', 'POST'])
+    expect(root.textContent).toContain('2027')
+    expect(root.textContent).not.toMatch(/重新开启自动续费|Resume automatic renewal/)
+  } finally {
+    confirm.mockRestore()
+    app.unmount()
+  }
+})
+
 const checkoutId = 'a4517657-bd04-42fe-85d2-c547af164d63'
 const plans = [
   {code: 'basic', priceMinor: 990, credits: 100}, {code: 'standard', priceMinor: 2590, credits: 300},

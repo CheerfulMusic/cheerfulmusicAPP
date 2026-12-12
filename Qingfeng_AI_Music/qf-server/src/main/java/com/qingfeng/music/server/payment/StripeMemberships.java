@@ -21,6 +21,7 @@ import tools.jackson.databind.JsonNode;
 @Profile({"mysql","test"})
 final class StripeMemberships {
     private static final String CANCEL_REQUESTED="cancel_requested";
+    private static final String RENEWAL_RESUME_PENDING="renewal_resume_pending";
     record Plan(String code, int priceMinor, int credits) {}
     static final List<Plan> PLANS = List.of(new Plan("basic",990,100), new Plan("standard",2590,300),
             new Plan("premium",4990,700));
@@ -217,7 +218,7 @@ final class StripeMemberships {
             boolean closed=Set.of("canceled","incomplete_expired").contains(a.state);
             view.put("plan",a.plan); view.put("status",closed?"processing":a.state); view.put("cancelAtEnd",a.stopping||closed);
             view.put("paymentMethod",a.method);
-            view.put("canStop",a.subscription!=null && !a.stopping && !closed);
+            view.put("canStop",a.subscription!=null && !a.stopping && !closed && !RENEWAL_RESUME_PENDING.equals(a.state));
             if (a.subscription==null && Set.of("creating","open",CANCEL_REQUESTED).contains(a.state))
                 view.put("pendingCheckoutId",a.id);
         });
@@ -225,6 +226,9 @@ final class StripeMemberships {
         view.put("upgrade", upgrades().status(owner,allowSale && ready
             && !view.containsKey("gift")));
         var activePeriod = periods.active(owner);
+        if(allowSale)rows("active_owner=? AND status='active' AND cancel_at_end=TRUE",owner).stream().findFirst()
+            .filter(a->activePeriod.filter(p->ownsPaidPeriod(a,p)).isPresent() && !renewalConflicts(owner))
+            .ifPresent(a->view.put("canResumeRenewal",true));
         activePeriod.ifPresent(period -> view.put("paidUntil",period.end().toString()));
         activePeriod.ifPresent(period -> view.put("plan",upgrades().currentPlan(owner,period)));
         if (activePeriod.isEmpty()) periods.nextNonOverlappingStart(owner).ifPresent(
@@ -427,7 +431,7 @@ final class StripeMemberships {
                 WHERE id=? AND merchant=? AND environment=? AND (session_id IS NULL OR session_id=?)
                 """,session,id,gateway.merchantId(),gateway.environment(),session);
         } else {
-            db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND merchant=? AND environment=?",
+            db.update("UPDATE stripe_membership_checkout SET next_check=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND merchant=? AND environment=? AND status<>'renewal_resume_pending'",
                 id,gateway.merchantId(),gateway.environment());
         }
     }
@@ -435,12 +439,49 @@ final class StripeMemberships {
     void cancel(CreatorPrincipal principal) {
         var a=rows("active_owner=?",user(principal)).stream().findFirst().orElseThrow(
                 ()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-        if (a.subscription==null) throw new ResponseStatusException(HttpStatus.CONFLICT);
-        JsonNode sub=gateway.stopRenewal(a.subscription);
+        if (a.subscription==null || RENEWAL_RESUME_PENDING.equals(a.state)) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        JsonNode sub=gateway.setRenewal(a.subscription,false,a.revision);
         verifySubscription(a,sub);
         check(sub.path("cancel_at_period_end").asBoolean(false));
         db.update("UPDATE stripe_membership_checkout SET cancel_at_end=TRUE,next_check=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=?",
                 a.id);
+    }
+
+    private boolean ownsPaidPeriod(Attempt attempt, Period period) {
+        return attempt.subscription!=null
+            && period.subscription().equals(gateway.merchantId()+":"+gateway.environment()+":"+attempt.subscription);
+    }
+
+    private boolean renewalConflicts(String owner) {
+        return !db.queryForList("SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at>CURRENT_TIMESTAMP(6)",owner).isEmpty()
+            || !db.queryForList("SELECT id FROM payment_order WHERE creator_id=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING')",owner).isEmpty();
+    }
+
+    void resumeRenewal(CreatorPrincipal principal) {
+        requireCheckoutOpen();
+        String owner=user(principal);
+        var a=tx.execute(t->{
+            db.queryForObject("SELECT id FROM creator WHERE id=? FOR UPDATE",String.class,owner);
+            var attempt=rows("active_owner=? AND status='active' AND cancel_at_end=TRUE",owner).stream().findFirst()
+                .orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT,"该订阅无法恢复续费"));
+            var period=((JdbcFencedCreditsLedger)ledger).membershipPeriods().active(owner);
+            if(period.filter(p->ownsPaidPeriod(attempt,p)).isEmpty() || renewalConflicts(owner))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"有预购周期或待处理订单，无法恢复续费");
+            // An unconfirmed change blocks prepaid checkout until Stripe's state is reconciled.
+            check(db.update("""
+                UPDATE stripe_membership_checkout SET status=?,revision=revision+1,
+                  next_check=TIMESTAMPADD(MINUTE,2,CURRENT_TIMESTAMP) WHERE id=? AND revision=?
+                """,RENEWAL_RESUME_PENDING,attempt.id,attempt.revision)==1);
+            return attempt;
+        });
+        var sub=gateway.setRenewal(a.subscription,true,a.revision);
+        verifySubscription(a,sub);
+        check("active".equals(str(sub,"status")) && sub.path("cancel_at_period_end").isBoolean()
+            && !sub.path("cancel_at_period_end").asBoolean());
+        db.update("""
+            UPDATE stripe_membership_checkout SET status='active',cancel_at_end=FALSE,
+              next_check=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND status=?
+            """,a.id,RENEWAL_RESUME_PENDING);
     }
 
     Map<String,String> paymentPage(CreatorPrincipal principal) {

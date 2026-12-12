@@ -175,6 +175,51 @@ class WeChatPurchasesTest {
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6) WHERE invoice_ref=?",current.invoice());
         assertEquals(0,ledger.balance("a")); // No future credits become spendable early.
     }
+    @Test void quarterlyPrepurchaseStartsAtTheCurrentExpiryAndUsesThreeMonthlyCreditWindows() throws Exception {
+        migrate("V84__annual_membership_credit_windows.sql");
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        purchases=new WeChatPurchases(db,tx,ledger,gateway,rates,new PaymentCatalog(env),env);
+        buy();
+        var current=ledger.membershipPeriods().active("a").orElseThrow();
+        var offer=quote("MONTH","basic-quarterly",null,null);
+        assertEquals(2822L,offer.get("usdMinor"));
+        assertEquals(3,offer.get("months"));
+        assertEquals(current.end(),Instant.parse((String)offer.get("startsAt")));
+        var id=reserve(offer);
+        paid(id);
+        paid(id);
+        assertEquals(100,ledger.balance("a"));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch WHERE membership_period_ref LIKE ?",Integer.class,"%:"+id));
+        assertEquals(current.end().atOffset(ZoneOffset.UTC).plusMonths(3).toInstant(),Instant.parse((String)offer.get("endsAt")));
+        assertThrows(ResponseStatusException.class,()->quote("MONTH","basic-quarterly",null,null));
+    }
+
+    @Test void giftConversionChargesTheFullPriceAndPreservesTheGiftExpiry() throws Exception {
+        migrate("V71__manual_user_entitlements.sql");
+        db.update("""
+            INSERT INTO ops_user_entitlement_operation(request_id,actor_id,actor_name,owner_id,kind,plan_code,days,reason,note,
+                payload_hash,balance_before,balance_after,starts_at,ends_at)
+            VALUES('gift','ops','Operations','a','MEMBERSHIP','basic',30,'SUPPORT','Fixture',?,0,0,
+                TIMESTAMPADD(DAY,-1,CURRENT_TIMESTAMP(6)),TIMESTAMPADD(DAY,29,CURRENT_TIMESTAMP(6)))
+            ""","0".repeat(64));
+        db.update("""
+            INSERT INTO membership_gift(operation_id,owner_id,plan_code,starts_at,ends_at)
+            SELECT request_id,owner_id,plan_code,starts_at,ends_at FROM ops_user_entitlement_operation WHERE request_id='gift'
+            """);
+        var expiry=db.queryForObject("SELECT ends_at FROM membership_gift WHERE operation_id='gift'",Timestamp.class).toInstant();
+        assertEquals(0,ledger.balance("a"));
+        assertEquals(expiry,Instant.parse((String)quote("MONTH","basic",null,null).get("startsAt")));
+        assertEquals(990L,quote("MONTH","basic","gift-conversion",null).get("usdMinor"));
+        var conversion=quote("MONTH","standard","gift-conversion",null);
+        assertEquals(2590L,conversion.get("usdMinor"));
+        assertEquals(300L,conversion.get("credits"));
+        var id=reserve(conversion);
+        paid(id);
+        paid(id);
+        assertEquals(300,ledger.balance("a"));
+        assertEquals(expiry,ledger.membershipPeriods().active("a").orElseThrow().end());
+        assertThrows(ResponseStatusException.class,()->quote("MONTH","standard","gift-conversion",null));
+    }
     @Test void upgradeAddsOnlyTheUsdDifferenceAndDoesNotExtendExpiry() {
         buy();var before=ledger.membershipPeriods().active("a").orElseThrow();
         var q=quote("UPGRADE","standard",null,before.invoice());

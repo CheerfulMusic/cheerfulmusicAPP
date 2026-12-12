@@ -7,7 +7,7 @@ import { platform } from '../../../platform'
 import { supportsWeChatH5Browser, wechatH5MerchantOrigin, wechatH5PaymentUrl } from '../model/wechat-h5'
 
 export interface WeChatSelection { kind: 'MONTH' | 'UPGRADE' | 'TOPUP'; plan?: string; packageId?: string; periodRef?: string }
-interface Quote { quoteId: string; kind: string; usdMinor: number; cnyMinor: number; credits: number; exchangeRate: number; rateAt: string; expiresAt: string; startsAt?: string; endsAt?: string; mobileH5Available?: boolean; mobileH5Origin?: string }
+interface Quote { quoteId: string; kind: string; usdMinor: number; cnyMinor: number; credits: number; exchangeRate: number; rateAt: string; expiresAt: string; startsAt?: string; endsAt?: string; mobileH5Available?: boolean; mobileH5Origin?: string; months?: number; giftConversion?: boolean }
 export interface WeChatPayment { orderId: string; status?: import('../model/order-history').OrderStatus; checkoutUrl?: string; wechatQrData?: string; qrExpiresAt?: string; wechatH5Url?: string; mobileH5Origin?: string; amount?: number }
 const emit = defineEmits<{ refresh: [] }>()
 const en = computed(() => locale.value === 'en')
@@ -143,10 +143,11 @@ defineExpose({ open, showPayment })
     <template v-if="quote">
       <p class="quote-usd">{{ en ? 'Catalog price' : '商品美元价格' }} <strong>US${{ (quote.usdMinor / 100).toFixed(2) }}</strong></p>
       <p class="quote-cny">{{ en ? 'You pay in CNY' : '微信实付人民币' }} <strong>¥{{ (quote.cnyMinor / 100).toFixed(2) }}</strong></p>
-      <p>{{ en ? 'Credits' : '获得积分' }}：{{ quote.credits }}</p>
+      <p>{{ quote.months === 3 ? (en ? 'Credits per month' : '每月积分') : (en ? 'Credits' : '获得积分') }}：{{ quote.credits }}</p>
       <p>1 USD = {{ quote.exchangeRate }} CNY · {{ new Date(quote.rateAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
       <p><a href="https://www.exchangerate-api.com" target="_blank" rel="noopener noreferrer">Rates By Exchange Rate API</a> · {{ en ? 'Daily reference rate; rounded to CNY cents. No extra payment processing fee.' : '采用日参考汇率，人民币四舍五入至分，不另收支付渠道手续费。' }}</p>
-      <p v-if="quote.kind === 'MONTH'">{{ en ? 'One month per purchase. No automatic renewal or future debit authorization.' : '本次购买一个月，不自动续费，也不会授权后续自动扣款。' }}</p>
+      <p v-if="quote.giftConversion">{{ en ? 'Credits are granted after payment. Your current expiry date stays the same.' : '付款后发放全额积分，当前会员到期日不变。' }}</p>
+      <p v-if="quote.kind === 'MONTH'">{{ en ? 'One-time payment. No automatic renewal or future debit authorization.' : '本次为一次性付款，不自动续费，也不会授权后续自动扣款。' }}</p>
       <p v-if="quote.startsAt">{{ en ? 'Starts on ' : '生效时间：' }}{{ new Date(quote.startsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
       <p v-if="quote.endsAt">{{ en ? 'Expires on ' : '到期时间：' }}{{ new Date(quote.endsAt).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
       <p>{{ en ? 'Unused credits expire with their paid membership period and do not roll over. The CNY payment amount is fixed for this order.' : '积分仅限所属付费周期内使用，到期清零，不结转。本订单人民币付款金额固定。' }}</p>

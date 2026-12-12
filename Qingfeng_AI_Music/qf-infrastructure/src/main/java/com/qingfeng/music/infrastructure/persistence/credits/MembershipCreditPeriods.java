@@ -13,11 +13,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class MembershipCreditPeriods {
     public enum Supplement { TOPUP, UPGRADE }
     private static final int MONTHS_PER_YEAR = 12;
+    public static final int MONTHS_PER_QUARTER = 3;
 
     /** priceMinor is the verified payment total, including any tax; the checkout retains the base plan price. */
     public record Period(String invoice, String subscription, String plan, Instant start, Instant end,
                          long credits, long priceMinor, String currency) {
         public static final String ANNUAL_SUFFIX = "-annual";
+        public static final String QUARTERLY_SUFFIX = "-quarterly";
 
         public Period {
             checkKey(invoice, 120);
@@ -29,6 +31,13 @@ public final class MembershipCreditPeriods {
         }
 
         public boolean annual() { return plan.endsWith(ANNUAL_SUFFIX); }
+        public boolean quarterly() { return plan.endsWith(QUARTERLY_SUFFIX); }
+
+        public String basePlan() {
+            if (annual()) return plan.substring(0, plan.length() - ANNUAL_SUFFIX.length());
+            if (quarterly()) return plan.substring(0, plan.length() - QUARTERLY_SUFFIX.length());
+            return plan;
+        }
     }
 
     private static final RowMapper<Period> PERIOD = (rs, n) -> new Period(rs.getString("invoice_ref"),
@@ -98,18 +107,19 @@ public final class MembershipCreditPeriods {
                 VALUES(?,?,?,?,?,?,?,?,?)
                 """, period.invoice(), owner, period.subscription(), period.plan(), start, end, period.credits(),
                 period.priceMinor(), period.currency());
-            if (period.annual()) grantAnnualCredits(owner, period);
+            if (period.annual()) grantMonthlyWindows(owner, period, MONTHS_PER_YEAR);
+            else if (period.quarterly()) grantMonthlyWindows(owner, period, MONTHS_PER_QUARTER);
             else grant(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits());
         });
     }
 
-    private void grantAnnualCredits(String owner, Period period) {
+    private void grantMonthlyWindows(String owner, Period period, int months) {
         var anchor = period.start().atOffset(ZoneOffset.UTC);
-        if (!annualInstalled() || !anchor.plusMonths(MONTHS_PER_YEAR - 1).toInstant().isBefore(period.end()))
-            throw new IllegalStateException("Annual membership credit windows are unavailable or invalid");
-        for (int month = 0; month < MONTHS_PER_YEAR; month++) {
+        if (!annualInstalled() || !anchor.plusMonths(months - 1).toInstant().isBefore(period.end()))
+            throw new IllegalStateException("Membership credit windows are unavailable or invalid");
+        for (int month = 0; month < months; month++) {
             Instant from = anchor.plusMonths(month).toInstant();
-            Instant until = month + 1 == MONTHS_PER_YEAR ? period.end() : anchor.plusMonths(month + 1).toInstant();
+            Instant until = month + 1 == months ? period.end() : anchor.plusMonths(month + 1).toInstant();
             String reference = "member:invoice:" + period.invoice() + ":" + month;
             ledger.insertPeriodCredit(owner, period.invoice(), "MONTHLY", period.invoice(), period.credits(), reference, from, until);
         }

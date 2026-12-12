@@ -447,7 +447,7 @@ class MembershipCreditPeriodsTest {
             assertNull(service.status(owner,true).get("pendingCheckoutId"));
             assertFalse(service.cancelCheckout(owner,id));
             verify(gateway,times(1)).expireSession("cs_pending");
-            verify(gateway,never()).stopRenewal(anyString());
+            verify(gateway,never()).setRenewal(anyString(),anyBoolean(),anyLong());
             assertEquals(0,ledger.balance("a"));
         }
 
@@ -610,6 +610,10 @@ class MembershipCreditPeriodsTest {
     @org.junit.jupiter.params.provider.CsvSource({"true,false", "true,true", "false,false", "false,true"})
     void signedFinancialCallbacksUpdateOnlyTheirOriginalMembership(boolean dispute, boolean expired) throws Exception {
         new StripeMembershipScenario(db, ledger).signedFinancialCallbacks(dispute, expired);
+    }
+
+    @Test void activeStripeSubscriptionCanResumeUnlessTheNextPeriodWasPrepaid() {
+        new StripeMembershipScenario(db,ledger).resumeRenewalWhilePaidAndRejectWhenNextPeriodAlreadyPurchased();
     }
 
     @Test void inclusiveTaxIsPartOfTheWebsiteTotalAndCancellationKeepsPaidBenefits() {

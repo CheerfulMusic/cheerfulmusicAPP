@@ -22,6 +22,8 @@ import tools.jackson.databind.JsonNode;
 @Service @Profile({"mysql","test"})
 final class WeChatPurchases {
     private static final Set<String> H5_PROVIDERS = Set.of("AIRWALLEX_LIVE", "AIRWALLEX_SANDBOX");
+    private static final String GIFT_CONVERSION = "gift-conversion";
+    private static final String GIFT_SKU_PREFIX = "wechat-month-gift-";
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
     private final CreditsLedger ledger;
@@ -30,10 +32,12 @@ final class WeChatPurchases {
     private final PaymentCatalog catalog;
     private final Environment env;
     private final MemberPackOrders packOrders;
+    private final JdbcMembershipGifts gifts;
     WeChatPurchases(JdbcTemplate db,TransactionTemplate tx,CreditsLedger ledger,StripeCheckoutGateway gateway,
                    WeChatExchangeRates rates,PaymentCatalog catalog,Environment env) {
         this.db=db;this.tx=tx;this.ledger=ledger;this.gateway=gateway;this.rates=rates;this.catalog=catalog;this.env=env;
         this.packOrders=new MemberPackOrders(db,ledger);
+        this.gifts=new JdbcMembershipGifts(db);
     }
     boolean installed() {
         return ledger instanceof JdbcFencedCreditsLedger f && f.hasMembershipPeriods()
@@ -63,6 +67,10 @@ final class WeChatPurchases {
             .orElseThrow(()->new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unknown monthly plan"));
     }
     private String scope() { return "wechat:"+gateway.merchantId()+":"+gateway.environment()+":"; }
+    private static StripeMemberships.Plan quarterlyPlan(StripeMemberships.Plan monthly) {
+        int price = (monthly.priceMinor() * MembershipCreditPeriods.MONTHS_PER_QUARTER * 95 + 50) / 100;
+        return new StripeMemberships.Plan(monthly.code() + MembershipCreditPeriods.Period.QUARTERLY_SUFFIX, price, monthly.credits());
+    }
     private Map<String,Object> quoteRow(String id,String owner) {
         var rows=db.queryForList("SELECT * FROM wechat_payment_quote WHERE id=? AND owner_id=? AND merchant=? AND environment=?",
             id,owner,gateway.merchantId(),gateway.environment());
@@ -90,13 +98,13 @@ final class WeChatPurchases {
         if(MembershipChannelReservations.installed(db,"paypal_membership_checkout"))
             require(db.queryForList("SELECT id FROM paypal_membership_checkout WHERE owner_id=? AND active_owner=?",owner,owner).isEmpty(),
                 "请先确认 PayPal 已关闭续费 / Confirm PayPal cancellation first");
-        if(MembershipChannelReservations.installed(db,"membership_gift"))
-            require(db.queryForList("SELECT operation_id FROM membership_gift WHERE owner_id=? AND ends_at>CURRENT_TIMESTAMP(6)",owner).isEmpty(),"赠送会员期间暂不可购买月卡");
     }
     private String currentPlan(String owner,MembershipCreditPeriods.Period period) {
-        var codes=db.queryForList("SELECT q.plan_code FROM wechat_payment_quote q JOIN payment_order o ON o.id=q.order_id WHERE q.owner_id=? AND q.period_ref=? AND q.kind='UPGRADE' AND o.status='PAID' AND q.unfunded=FALSE ORDER BY q.usd_minor DESC,q.created_at DESC",String.class,owner,period.invoice());
+        var codes=new ArrayList<>(db.queryForList("SELECT q.plan_code FROM wechat_payment_quote q JOIN payment_order o ON o.id=q.order_id WHERE q.owner_id=? AND q.period_ref=? AND q.kind='UPGRADE' AND o.status='PAID' AND q.unfunded=FALSE ORDER BY q.usd_minor DESC,q.created_at DESC",String.class,owner,period.invoice()));
+        if(MembershipChannelReservations.installed(db,"stripe_membership_upgrade"))
+            codes.addAll(db.queryForList("SELECT to_plan FROM stripe_membership_upgrade WHERE owner_id=? AND period_ref=? AND state='PAID'",String.class,owner,period.invoice()));
         return codes.stream().map(WeChatPurchases::plan).max(Comparator.comparingInt(StripeMemberships.Plan::priceMinor))
-            .map(StripeMemberships.Plan::code).orElse(period.plan());
+            .map(StripeMemberships.Plan::code).orElse(period.basePlan());
     }
     private record Product(String kind,String sku,String plan,String from,String period,Instant start,Instant end,long usd,long credits) {}
     private Product product(String owner,String kind,String code,String sku,String expected) {
@@ -112,9 +120,13 @@ final class WeChatPurchases {
             return new Product(kind,pack.id()+"-wechat_pay",null,null,period.reference(),null,period.endsAt(),
                 pack.amount().movePointRight(2).longValueExact(),pack.credits());
         }
-        var target=plan(code);
+        String quarterlySuffix=MembershipCreditPeriods.Period.QUARTERLY_SUFFIX;
+        boolean quarterly=code!=null && code.endsWith(quarterlySuffix);
+        require(!quarterly || "MONTH".equals(kind) && periods().annualInstalled(),"季度套餐暂不可用");
+        var target=plan(quarterly ? code.substring(0,code.length()-quarterlySuffix.length()) : code);
         if("UPGRADE".equals(kind)) {
             var active=periods().active(owner).orElseThrow(()->new ResponseStatusException(HttpStatus.FORBIDDEN,"仅有效微信月卡可升级"));
+            require(!active.quarterly(),"季度套餐请在当前周期结束后更换档位");
             require(active.invoice().startsWith(scope()) && active.invoice().equals(expected),"会员周期已变化，请刷新");
             require(db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id=? AND starts_at>CURRENT_TIMESTAMP(6)",Long.class,owner)==0,
                 "已提前购买下期月卡，请下期生效后再升级 / A future month is already purchased");
@@ -127,16 +139,29 @@ final class WeChatPurchases {
         otherChannels(owner);
         var active=periods().active(owner);
         var end=periods().nextNonOverlappingStart(owner);
-        Instant start=null;
+        if(GIFT_CONVERSION.equals(sku)) {
+            require(!quarterly && end.isEmpty(),"已有付费会员或已预购下一期");
+            var gift=gifts.summary(owner,time).filter(JdbcMembershipGifts.Gift::active)
+                .orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT,"赠送会员已到期"));
+            require(target.priceMinor()>=plan(gift.plan()).priceMinor(),"请选择当前或更高档位");
+            return new Product(kind,GIFT_SKU_PREFIX+target.code()+"-wechat_pay",target.code(),gift.plan(),null,
+                null,gift.endsAt(),target.priceMinor(),target.credits());
+        }
+        Instant start=gifts.effectiveUntil(owner,time,end.orElse(null));
+        require(start!=null || gifts.unexpired(owner,time).isEmpty(),"已有待生效的赠送会员，请在其生效后预购");
         if(end.isPresent()) {
             require(active.isPresent() && end.get().equals(active.get().end()),"最多提前续购一期，请等待已购买周期生效");
             require(target.code().equals(currentPlan(owner,active.get())),"提前续购请保持当前会员档位");
-            start=end.get();
         }
-        return new Product(kind,"wechat-month-"+target.code()+"-wechat_pay",target.code(),null,null,start,
-            start==null?null:monthEnd(start),target.priceMinor(),target.credits());
+        var offer=quarterly ? quarterlyPlan(target) : target;
+        return new Product(kind,"wechat-month-"+offer.code()+"-wechat_pay",offer.code(),null,null,start,
+            start==null?null:passEnd(start,offer.code()),offer.priceMinor(),offer.credits());
     }
     static Instant monthEnd(Instant start) { return start.atZone(ZoneOffset.UTC).plusMonths(1).toInstant(); }
+    private static Instant passEnd(Instant start,String code) {
+        return code.endsWith(MembershipCreditPeriods.Period.QUARTERLY_SUFFIX)
+            ? start.atZone(ZoneOffset.UTC).plusMonths(MembershipCreditPeriods.MONTHS_PER_QUARTER).toInstant() : monthEnd(start);
+    }
     Map<String,Object> quote(CreatorPrincipal principal,String kind,String code,String sku,String period) {
         String owner=owner(principal);
         require(available(),"微信付款尚未开放 / WeChat Pay is not available");
@@ -149,7 +174,8 @@ final class WeChatPurchases {
             var p=product(owner,kind,code,sku,period);
             String id=UUID.randomUUID().toString();
             Instant expires=now().plusSeconds(3600).truncatedTo(ChronoUnit.SECONDS);
-            if(!"MONTH".equals(kind) && p.end.isBefore(expires))expires=p.end.truncatedTo(ChronoUnit.SECONDS);
+            if((!"MONTH".equals(kind) || p.sku.startsWith(GIFT_SKU_PREFIX)) && p.end.isBefore(expires))
+                expires=p.end.truncatedTo(ChronoUnit.SECONDS);
             require(expires.isAfter(now().plusSeconds(1860)),"本期已临近结束，暂不可创建微信订单");
             String reference="MONTH".equals(kind)?scope()+id:p.period;
             db.update("""
@@ -194,7 +220,8 @@ final class WeChatPurchases {
             Integer identities=db.queryForObject("SELECT (SELECT COUNT(*) FROM creator_google_identity WHERE creator_id=?)+(SELECT COUNT(*) FROM creator_oidc_identity WHERE creator_id=?)+(SELECT COUNT(*) FROM creator_authing_identity WHERE creator_id=?)",Integer.class,owner,owner,owner);
             require(identities!=null&&identities>0,"请先登录会员账号");
             String kind=(String)q.get("kind"),sku=(String)q.get("sku");
-            String original="TOPUP".equals(kind)?sku.substring(0,sku.length()-"-wechat_pay".length()):null;
+            String original="TOPUP".equals(kind)?sku.substring(0,sku.length()-"-wechat_pay".length())
+                :sku.startsWith(GIFT_SKU_PREFIX)?GIFT_CONVERSION:null;
             var current=product(owner,kind,(String)q.get("plan_code"),original,(String)q.get("period_ref"));
             require(current.usd==((Number)q.get("usd_minor")).longValue() && current.credits==((Number)q.get("credits")).longValue()
                 && Objects.equals(current.start,instant(q.get("starts_at"))) && Objects.equals(current.end,instant(q.get("ends_at")))
@@ -240,6 +267,12 @@ final class WeChatPurchases {
         v.put("cnyMinor",q.get("cny_minor"));v.put("credits",q.get("credits"));v.put("exchangeRate",q.get("exchange_rate"));
         v.put("rateSource",WeChatExchangeRates.SOURCE);v.put("rateAt",instant(q.get("rate_at")).toString());
         v.put("expiresAt",instant(q.get("expires_at")).toString());
+        if("MONTH".equals(q.get("kind"))) {
+            String code=(String)q.get("plan_code");
+            v.put("months",code.endsWith(MembershipCreditPeriods.Period.QUARTERLY_SUFFIX)
+                ? MembershipCreditPeriods.MONTHS_PER_QUARTER : 1);
+            v.put("giftConversion",((String)q.get("sku")).startsWith(GIFT_SKU_PREFIX));
+        }
         if(q.get("ends_at")!=null)v.put("endsAt",instant(q.get("ends_at")).toString());
         if(q.get("starts_at")!=null)v.put("startsAt",instant(q.get("starts_at")).toString());
         return v;
@@ -350,7 +383,13 @@ final class WeChatPurchases {
             if(start==null) {
                 // A refunded month may be repurchased within the same second; keep the database's microseconds.
                 start=now();
-                db.update("UPDATE wechat_payment_quote SET starts_at=?,ends_at=? WHERE id=? AND starts_at IS NULL",Timestamp.from(start),Timestamp.from(monthEnd(start)),id);
+                Instant end=instant(q.get("ends_at"));
+                if(end!=null && !start.isBefore(end)) {
+                    db.update("UPDATE wechat_payment_quote SET review_required=TRUE WHERE id=?",id);
+                    return;
+                }
+                if(end==null)end=passEnd(start,(String)q.get("plan_code"));
+                db.update("UPDATE wechat_payment_quote SET starts_at=?,ends_at=? WHERE id=? AND starts_at IS NULL",Timestamp.from(start),Timestamp.from(end),id);
                 q=quoteRow(id,owner);
             }
             periods().open(owner,new MembershipCreditPeriods.Period(invoice,scope()+owner,(String)q.get("plan_code"),
@@ -439,21 +478,37 @@ final class WeChatPurchases {
     }
     void enrich(String owner,Map<String,Object> view,boolean selling) {
         if(!installed())return;
+        boolean open=selling&&available();
         var active=periods().active(owner);
+        boolean future=db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id=? AND starts_at>CURRENT_TIMESTAMP(6)",Long.class,owner)>0;
+        var pending=pending(owner);
+        if(open&&!future&&pending.isEmpty()&&!Boolean.TRUE.equals(view.get("canStop"))
+                && !view.containsKey("pendingCheckoutId")&&!"renewal_resume_pending".equals(view.get("status"))) {
+            var eligible=active.map(p->List.of(plan(currentPlan(owner,p)))).orElse(StripeMemberships.PLANS);
+            view.put("wechatPrepaidPlans",eligible);
+            if(periods().annualInstalled())
+                view.put("wechatQuarterlyPlans",eligible.stream().map(WeChatPurchases::quarterlyPlan).toList());
+        }
         if(active.isPresent() && active.get().invoice().startsWith(scope())) {
             var p=active.get();String code=currentPlan(owner,p);
+            view.remove("gift");
             view.put("provider","wechat");view.put("paymentMethod","wechat_pay");view.put("plan",code);
+            view.put("wechatQuarterly",p.quarterly());
             view.put("status","active");view.put("paidUntil",p.end().toString());view.put("cancelAtEnd",true);view.put("canStop",false);
             view.remove("nextPurchaseAt");
             var offers=StripeMemberships.PLANS.stream().filter(to->to.priceMinor()>plan(code).priceMinor()).map(to->Map.<String,Object>of(
                 "plan",to.code(),"fromPlan",code,"periodRef",p.invoice(),"amountMinor",to.priceMinor()-plan(code).priceMinor(),
                 "credits",to.credits()-plan(code).credits(),"endsAt",p.end().toString(),"monthlyMinor",to.priceMinor(),"monthlyCredits",to.credits())).toList();
-            boolean future=db.queryForObject("SELECT COUNT(*) FROM membership_period WHERE owner_id=? AND starts_at>CURRENT_TIMESTAMP(6)",Long.class,owner)>0;
-            view.put("wechatCanRenew",selling&&available()&&!future&&pending(owner).isEmpty());
-            view.put("upgrade",Map.of("available",selling&&available()&&!future,"offers",future?List.of():offers,"pending",false));
+            view.put("wechatCanRenew",open&&!future&&pending.isEmpty());
+            view.put("upgrade",Map.of("available",selling&&available()&&!future&&!p.quarterly(),"offers",future||p.quarterly()?List.of():offers,"pending",false));
             if(future)view.put("wechatNextPeriod",periods().nextNonOverlappingStart(owner).orElseThrow().toString());
         }
-        var pending=pending(owner);
+        var gift=gifts.summary(owner,now()).filter(JdbcMembershipGifts.Gift::active);
+        if(open&&gift.isPresent()&&active.isEmpty()&&!future&&pending.isEmpty()
+                && !Boolean.TRUE.equals(view.get("canStop"))&&!view.containsKey("pendingCheckoutId")) {
+            var giftedPlan=plan(gift.get().plan());
+            view.put("wechatGiftPlans",StripeMemberships.PLANS.stream().filter(p->p.priceMinor()>=giftedPlan.priceMinor()).toList());
+        }
         pending.stream().filter(q->!"TOPUP".equals(q.get("kind"))).findFirst().ifPresent(q->{
             view.put("wechatPendingOrderId",q.get("order_id"));view.put("wechatPendingQuote",view(q));
         });
