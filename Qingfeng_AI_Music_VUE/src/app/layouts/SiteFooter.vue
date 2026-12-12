@@ -87,7 +87,7 @@ const legal = [
           <p class="footer-copyright" lang="en">© 2026 Cheerful Music Limited. All rights reserved.</p>
           <div class="footer-company" lang="en">
             <p>Cheerful Music Limited <span>|</span> Company No. 14502629 <span>|</span> Registered in England and Wales</p>
-            <p>Registered Office: Room 130, Building 3, Chiswick Park, 566 Chiswick High Road, London, W4 5YA, United Kingdom</p>
+            <p>Registered Office: Room 131, Building 3, Chiswick Park, 566 Chiswick High Road, London, W4 5YA, United Kingdom</p>
           </div>
         </div>
       </div>

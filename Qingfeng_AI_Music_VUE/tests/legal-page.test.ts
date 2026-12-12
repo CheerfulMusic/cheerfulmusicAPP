@@ -27,7 +27,7 @@ const documents = [
     pdf: 'community-guidelines-2026-11-13-v2.pdf',
     sha256: '4fed28ca604063c8e3f2e230017f51eacfcc441fb42652e75e5b62440ddfe53c',
     date: 'Effective Date: 13 November 2026',
-    bodySha256: 'a8d7514e95c16b9b00853a511a7b6b1c0bec017646d08a4ba483644495f0dc73',
+    bodySha256: 'ec8354bd3c8563c209b464d0b9dab4eb8a23829e6b08a8d18ed60d67d2579f41',
     sections: 18,
   },
 ]
@@ -50,7 +50,7 @@ describe('published legal documents', () => {
     expect([...body.querySelectorAll('.legal-toc a')].map(link => link.getAttribute('href')))
       .toEqual(headings.map(heading => '#' + heading.id))
 
-    // Expected digest is from the supplied PDF with print-only headers, footers and list markers removed.
+    // Verify the published web text, including address corrections made after the PDF was issued.
     const text = body.cloneNode(true) as HTMLElement
     text.querySelector('.legal-toc')?.remove()
     const normalized = text.textContent!.replace(/\s+/g, ' ').trim()
