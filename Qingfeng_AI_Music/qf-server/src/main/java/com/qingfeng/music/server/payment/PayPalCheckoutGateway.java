@@ -122,9 +122,16 @@ public final class PayPalCheckoutGateway {
         return createMembership(reference,plan,returnPage,false);
     }
     JsonNode createMembership(String reference,String plan,String returnPage,boolean merchantActivation) {
+        return createMembership(reference,plan,returnPage,merchantActivation,null);
+    }
+    JsonNode createMembership(String reference,String plan,String returnPage,boolean merchantActivation,java.time.Instant startsAt) {
         requireReference(reference);requireMembershipId(plan,"P-");requireReturnUrl(returnPage);
         String suffix=merchantActivation?"&membership_checkout="+reference:"";
-        var body=Map.of("plan_id",plan,"custom_id",reference,"application_context",Map.of(
+        var body=new java.util.LinkedHashMap<String,Object>();
+        body.put("plan_id",plan);
+        body.put("custom_id",reference);
+        if(startsAt!=null)body.put("start_time",startsAt.toString());
+        body.put("application_context",Map.of(
             "shipping_preference","NO_SHIPPING","user_action",merchantActivation?"CONTINUE":"SUBSCRIBE_NOW",
             "return_url",returnPage+"?membership=return"+suffix,"cancel_url",returnPage+"?membership=cancel"+suffix));
         return transport.send("POST","/v1/billing/subscriptions",Map.of("PayPal-Request-Id","member-"+reference,"Prefer","return=representation"),JSON.writeValueAsString(body));

@@ -114,6 +114,48 @@ class PayPalMembershipsTest {
         assertEquals(true,service.status(owner).get("cancelAtEnd"));
         db.update("UPDATE membership_period SET ends_at=CURRENT_TIMESTAMP(6)");assertEquals(0,ledger.balance("owner"));
     }
+    @Test void cancelledSubscriptionCanBeReauthorizedWithoutChargingTheExistingPeriod() throws Exception {
+        // H2 keeps the connection of the DDL session for V86 constant-set CHECKs.
+        try(var schema=db.getDataSource().getConnection()) {
+            checkRenewalAuthorization(schema);
+        }
+    }
+    private void checkRenewalAuthorization(java.sql.Connection schema) {
+        activate();
+        service.stop(owner);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V86__paypal_checkout_cancellation.sql"),
+            new ClassPathResource("db/migration/V93__paypal_renewal_schedule.sql")).populate(schema);
+        assertEquals(true,service.status(owner).get("canResumeRenewal"));
+        assertThrows(RuntimeException.class,()->service.resumeRenewal(owner,"basic",next.plusSeconds(1).toString()));
+        assertThrows(RuntimeException.class,()->service.resumeRenewal(new CreatorPrincipal("other"),"basic",next.toString()));
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM paypal_renewal_schedule",Integer.class));
+        String[] renewalId={null};
+        var contract=subscription().put("id","I-RENEW").put("status","APPROVAL_PENDING").put("start_time",next.toString());
+        contract.remove("billing_info");
+        when(gateway.createMembership(anyString(),eq("P-BASIC"),anyString(),eq(true),eq(next))).thenAnswer(i->{
+            renewalId[0]=i.getArgument(0);
+            return contract.put("custom_id",renewalId[0]);
+        });
+        when(gateway.membership("I-RENEW")).thenReturn(contract);
+        var created=service.resumeRenewal(owner,"basic",next.toString());
+        assertEquals(renewalId[0],created.get("checkoutId"));
+        assertEquals(true,service.status(owner).get("renewalAuthorization"));
+        assertEquals(renewalId[0],service.resumeRenewal(owner,"basic",next.toString()).get("checkoutId"));
+        verify(gateway,times(1)).createMembership(anyString(),eq("P-BASIC"),anyString(),eq(true),eq(next));
+        contract.put("status","APPROVED").put("start_time",anchor.toString());
+        assertThrows(RuntimeException.class,()->service.completeCheckout(owner,renewalId[0]));
+        verify(gateway,never()).activateMembership("I-RENEW");
+        contract.put("start_time",next.toString());
+        doAnswer(i->{contract.put("status","ACTIVE");return null;}).when(gateway).activateMembership("I-RENEW");
+        service.completeCheckout(owner,renewalId[0]);
+        assertEquals(true,service.status(owner).get("canStop"));
+        assertEquals(100,ledger.balance("owner"));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM membership_period",Integer.class));
+        assertEquals(next,ledger.membershipPeriods().active("owner").orElseThrow().end());
+        doAnswer(i->{contract.put("status","CANCELLED");return null;}).when(gateway).cancelMembership("I-RENEW");
+        service.stop(owner);
+        assertEquals(true,service.status(owner).get("canResumeRenewal"));
+    }
     @Test void wrongPlanOrPaymentCannotGrantCredits() {
         var bad=plan();
         ((ObjectNode)bad.path("billing_cycles").get(0).path("frequency")).put("interval_unit","YEAR");

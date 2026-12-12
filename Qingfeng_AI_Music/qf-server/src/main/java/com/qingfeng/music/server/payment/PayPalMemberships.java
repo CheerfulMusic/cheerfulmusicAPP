@@ -96,7 +96,13 @@ final class PayPalMemberships {
         }
         periods().active(owner).filter(p->p.subscription().startsWith(scope())).ifPresent(p->{
             result.put("paidUntil",p.end().toString());result.put("plan",p.plan());result.put("paymentMethod","paypal");
-            if(owned.isEmpty()){result.put("status","active");result.put("cancelAtEnd",true);}
+            if(owned.isEmpty()) {
+                result.put("status","active");result.put("cancelAtEnd",true);
+                if(!checkoutPaused() && available(principal,p.annual()) && canSchedule(owner,p))
+                    result.put("canResumeRenewal",true);
+            } else if(schedule(owned.get(0).id)!=null) {
+                result.put("renewalAuthorization",true);
+            }
         });
         if(!result.containsKey("paidUntil")) {
             periods().nextNonOverlappingStart(owner).ifPresent(end->result.put("nextPurchaseAt",end.toString()));
@@ -104,7 +110,27 @@ final class PayPalMemberships {
         }
         return result;
     }
+    private record Schedule(String invoice,Instant start) {}
+    private Schedule schedule(String id) {
+        if(!MembershipChannelReservations.installed(db,"paypal_renewal_schedule"))return null;
+        return db.query("SELECT prior_invoice,starts_at FROM paypal_renewal_schedule WHERE attempt_id=?",
+            (r,n)->new Schedule(r.getString(1),r.getTimestamp(2).toInstant()),id).stream().findFirst().orElse(null);
+    }
+    private boolean canSchedule(String owner,MembershipCreditPeriods.Period period) {
+        return lifecycle().installed() && MembershipChannelReservations.installed(db,"paypal_renewal_schedule")
+            && period.subscription().startsWith(scope()) && period.end().isAfter(Instant.now())
+            && periods().nextNonOverlappingStart(owner).filter(period.end()::equals).isPresent()
+            && !rows("owner_id=? AND subscription_id=? AND state IN ('CANCELLED','EXPIRED') AND active_owner IS NULL",
+                owner,period.subscription().substring(scope().length())).isEmpty();
+    }
+    Map<String,String> resumeRenewal(CreatorPrincipal principal,String code,String paidUntil) {
+        require(paidUntil!=null && !paidUntil.isBlank());
+        return create(principal,code,paidUntil);
+    }
     Map<String,String> create(CreatorPrincipal principal,String code) {
+        return create(principal,code,null);
+    }
+    private Map<String,String> create(CreatorPrincipal principal,String code,String paidUntil) {
         requireCheckoutOpen();
         String owner=user(principal);
         if(!installed()||!payments.membershipSettlementReady())throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
@@ -120,14 +146,24 @@ final class PayPalMemberships {
             a=tx.execute(t->{
                 lock(owner);requireNoGift(owner);MembershipChannelReservations.requireOtherChannelFree(db,owner,true);
                 require(rows("owner_id=? AND active_owner IS NOT NULL",owner).isEmpty());
-                require(periods().nextNonOverlappingStart(owner).isEmpty());
                 String id=UUID.randomUUID().toString();
+                if(paidUntil==null)require(periods().nextNonOverlappingStart(owner).isEmpty());
+                else {
+                    var current=periods().active(owner).orElseThrow(()->new ResponseStatusException(HttpStatus.CONFLICT));
+                    require(current.plan().equals(code) && current.end().toString().equals(paidUntil) && canSchedule(owner,current));
+                    db.update("INSERT INTO paypal_renewal_schedule(attempt_id,prior_invoice,starts_at) VALUES(?,?,?)",
+                        id,current.invoice(),Timestamp.from(current.end()));
+                }
                 db.update("INSERT INTO paypal_membership_checkout(id,owner_id,active_owner,merchant,environment,plan_code,plan_id,price_minor,monthly_credits) VALUES(?,?,?,?,?,?,?,?,?)",
                     id,owner,owner,merchant(),environment(),code,price,plan.priceMinor(),plan.credits());
                 lifecycle().newPurchase(id,owner);
                 return rows("id=?",id).get(0);
             });
         } else { a=pending.get(0);require(a.plan.equals(code)&&!a.cancelling&&Set.of("CREATING","APPROVAL_PENDING").contains(a.state)); }
+        if(paidUntil!=null) {
+            var renewal=schedule(a.id);
+            require(renewal!=null && renewal.start.toString().equals(paidUntil));
+        }
         JsonNode remote=reconcile(a);
         // Background receipt failures may be retried, but must never authorize a different price.
         var current=rows("id=?",a.id).get(0);require(!current.cancelling);
@@ -212,7 +248,10 @@ final class PayPalMemberships {
             requirePurchasePreferences(quotation);
             boolean controlled=lifecycle().control(a.id,a.owner).merchant();
             String returnPage=env.getProperty("qingfeng.paypal.memberships.return-url","https://cheerfulmusic.com/recharge");
-            JsonNode created=controlled?gateway.createMembership(a.id,a.planId,returnPage,true):gateway.createMembership(a.id,a.planId,returnPage);
+            var renewal=schedule(a.id);
+            if(renewal!=null)require(controlled && renewal.start.isAfter(Instant.now()));
+            JsonNode created=renewal!=null?gateway.createMembership(a.id,a.planId,returnPage,true,renewal.start)
+                :controlled?gateway.createMembership(a.id,a.planId,returnPage,true):gateway.createMembership(a.id,a.planId,returnPage);
             require(text(created,"id").matches("I-[A-Z0-9]{1,125}")&&a.id.equals(text(created,"custom_id"))&&a.planId.equals(text(created,"plan_id")));
             tx.executeWithoutResult(t->{lock(a.owner);
                 var current=rows("id=?",a.id).get(0);
@@ -251,7 +290,10 @@ final class PayPalMemberships {
         try {
             if(contractChecked&&!Set.of("APPROVAL_PENDING","APPROVED").contains(text(sub,"status"))) {
                 var last=sub.path("billing_info").path("last_payment");
-                if(historyInstalled()&&(annual(a.plan)||last.isMissingNode()||last.isNull()))
+                var scheduled=schedule(a.id);
+                if(scheduled!=null && scheduled.start.isAfter(observedAt) && (last.isMissingNode()||last.isNull())
+                    && scheduled.start.equals(Instant.parse(text(sub,"start_time"))))historyComplete=true;
+                else if(historyInstalled()&&(annual(a.plan)||last.isMissingNode()||last.isNull()))
                     historyComplete=!backfill(a,sub).isBefore(observedAt);
                 else if(!annual(a.plan))reconcileMonthlyHistory(a,sub);
             }
@@ -424,6 +466,13 @@ final class PayPalMemberships {
     /** New-charge policy must not prevent settling an already verified paid receipt or cancelling renewal. */
     private void verifyPurchaseSubscription(Attempt a,JsonNode sub) {
         verifySubscription(a,sub);
+        var renewal=schedule(a.id);
+        if(renewal!=null) {
+            require(renewal.start.isAfter(Instant.now()) && renewal.start.equals(Instant.parse(text(sub,"start_time"))));
+            var prior=periods().active(a.owner);
+            require(prior.filter(p->p.invoice().equals(renewal.invoice) && p.end().equals(renewal.start)
+                && p.plan().equals(a.plan) && canSchedule(a.owner,p)).isPresent());
+        }
         var current=payments.gateway().membershipPlan(a.planId);
         verifyPlan(current,a.planId,a.minor,annual(a.plan));
         requirePurchasePreferences(current);

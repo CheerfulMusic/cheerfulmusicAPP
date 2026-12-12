@@ -19,6 +19,21 @@ class PayPalCheckoutGatewayTest {
     private final ArrayList<Map<String,String>> headers=new ArrayList<>();
     private String response;
     private final PayPalCheckoutGateway gateway=new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,"MERCHANT1","WEBHOOK1",(method,path,h,body)->{headers.add(h);return json.readTree(response);});
+    @Test void renewalDefersTheFirstChargeAndPreservesTheApprovalReturnRoute() {
+        var start=java.time.Instant.parse("2027-01-02T00:00:00Z");
+        var scheduled=new PayPalCheckoutGateway(PayPalCheckoutGateway.Environment.SANDBOX,"MERCHANT1","WEBHOOK1",(method,path,h,body)->{
+            assertEquals("POST",method);
+            assertEquals("/v1/billing/subscriptions",path);
+            assertEquals("member-reference-123",h.get("PayPal-Request-Id"));
+            var request=json.readTree(body);
+            assertEquals(start.toString(),request.path("start_time").asString());
+            assertEquals("CONTINUE",request.path("application_context").path("user_action").asString());
+            assertEquals("https://cheerfulmusic.com/recharge?membership=return&membership_checkout=reference-123",
+                request.path("application_context").path("return_url").asString());
+            return json.createObjectNode();
+        });
+        scheduled.createMembership("reference-123","P-BASIC","https://cheerfulmusic.com/recharge",true,start);
+    }
     @Test void newOrderUsesTheOrdersV2CeilingAndCaptureCanReadTheFullStoredPrecision() {
         String address="https://cheerfulmusic.com/account";
         String max="999999999999999.99";

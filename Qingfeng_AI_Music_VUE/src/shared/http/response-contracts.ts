@@ -237,6 +237,7 @@ export function validResponse(path:string,method:string,value:unknown,httpStatus
  if(path==='app/hot-songs/reactions')return method==='GET'&&obj(value)&&list(value.liked,text)&&list(value.favorited,text)
  if(/^app\/hot-songs\/[^/]+\/(?:like|favorite)$/.test(path))return ['POST','DELETE'].includes(method)&&obj(value)&&hotStat(value.stat)&&typeof value.liked==='boolean'&&typeof value.favorited==='boolean'
  if(path.split('?')[0]==='app/membership/bills')return method==='GET'&&obj(value)&&typeof value.hasMore==='boolean'&&list(value.items,b=>obj(b)&&text(b.id)&&text(b.kind)&&text(b.plan)&&num(b.amountMinor)&&num(b.credits)&&text(b.currency)&&text(b.state)&&num(b.refundMinor)&&text(b.createdAt)&&(b.startsAt===null||text(b.startsAt))&&(b.endsAt===null||text(b.endsAt)))
+ if(path==='app/paypal/membership/resume-renewal')return method==='POST'&&obj(value)&&text(value.checkoutId)&&text(value.checkoutUrl)
  if(path==='app/membership/passes')return method==='POST'&&obj(value)&&text(value.orderId)&&text(value.checkoutUrl)
  if(path==='app/wechat/quote')return method==='POST'&&obj(value)&&text(value.quoteId)&&['MONTH','TOPUP','UPGRADE'].includes(String(value.kind))
   &&['usdMinor','cnyMinor','credits'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>0)

@@ -30,6 +30,11 @@ public class PayPalMembershipController {
     public Map<String,Object> complete(@AuthenticationPrincipal CreatorPrincipal owner,@PathVariable java.util.UUID id) {
         service.completeCheckout(owner,id.toString());return view.membership(owner);
     }
+    public record RenewalRequest(String plan,String paidUntil) {}
+    @PostMapping("/api/app/paypal/membership/resume-renewal")
+    public Map<String,String> resumeRenewal(@AuthenticationPrincipal CreatorPrincipal owner,@RequestBody RenewalRequest request) {
+        return service.resumeRenewal(owner,request.plan(),request.paidUntil());
+    }
     @PostMapping("/api/app/paypal/membership/stop-renewal")
     public Map<String,Object> stop(@AuthenticationPrincipal CreatorPrincipal owner) {service.stop(owner);return view.membership(owner);}
 }

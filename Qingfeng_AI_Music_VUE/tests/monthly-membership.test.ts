@@ -785,3 +785,23 @@ it('shows the actual paid state if payment completes while cancelling', async ()
   expect(paid).toHaveBeenCalledOnce()
   app.unmount()
 })
+
+it('requires PayPal consent before scheduling the same plan after the paid period', async () => {
+  const status={available:true,provider:'paypal',status:'active',plan:'standard',paidUntil:'2027-03-02T00:00:00Z'}
+  request.mockResolvedValueOnce({...status,cancelAtEnd:true,canResumeRenewal:true})
+    .mockImplementationOnce(()=>new Promise(()=>{}))
+  const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root)
+  try {
+    await settle()
+    const restore=Array.from(root.querySelectorAll('button')).find(b=>b.textContent?.includes('重新开启自动续费'))!
+    restore.click()
+    expect(request).toHaveBeenCalledTimes(1)
+    restore.click()
+    restore.click()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request).toHaveBeenLastCalledWith('app/paypal/membership/resume-renewal','POST',
+      {plan:status.plan,paidUntil:status.paidUntil},30000)
+  } finally {confirm.mockRestore();app.unmount()}
+})

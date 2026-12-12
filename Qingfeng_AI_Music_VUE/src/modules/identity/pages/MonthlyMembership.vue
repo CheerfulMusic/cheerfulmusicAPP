@@ -22,7 +22,7 @@ interface Membership {
   wechatPrepaidPlans?: Plan[]; wechatQuarterlyPlans?: Plan[]; wechatGiftPlans?: Plan[]; wechatQuarterly?: boolean
   wechatPendingQuote?: { cnyMinor?: number; usdMinor?: number; paymentMethod?: PaymentMethod }
   annualPaymentMethods?: MethodOption[]
-  paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; canResumeRenewal?: boolean; pendingCheckoutId?: string
+  paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; canResumeRenewal?: boolean; renewalAuthorization?: boolean; pendingCheckoutId?: string
   needsReview?: boolean
   cancellationReason?: string
   canResumeCheckout?: boolean
@@ -483,7 +483,36 @@ async function stopRenewal() {
   finally { busy.value = false }
 }
 async function resumeRenewal() {
-  if (busy.value || info.value?.provider !== 'stripe' || !info.value.canResumeRenewal) return
+  const current = info.value
+  if (busy.value || !current) return
+  if (current.provider === 'paypal' && (current.canResumeRenewal || current.renewalAuthorization)) {
+    const id = current.pendingCheckoutId
+    if (!current.plan || !current.paidUntil || (!id && !current.canResumeRenewal)) return
+    const date = new Date(current.paidUntil).toLocaleString(en.value ? 'en-US' : 'zh-CN')
+    if (!window.confirm(en.value
+      ? 'Authorize automatic renewal with PayPal? Your first renewal is scheduled for ' + date + '.'
+      : '确认通过 PayPal 重新授权自动续费？首次续费时间为 ' + date + '，本期不重复扣款。')) return
+    busy.value = true
+    try {
+      if (id && current.canConfirmPurchase) {
+        updateMembership(await requestJson<Membership>('app/paypal/membership/checkout/'+encodeURIComponent(id)+'/complete','POST',undefined,30000))
+      } else {
+        const result = await requestJson<{checkoutUrl:string;checkoutId:string}>(
+          id ? 'app/paypal/membership/checkout/'+encodeURIComponent(id)+'/resume' : 'app/paypal/membership/resume-renewal',
+          'POST', id ? undefined : {plan:current.plan,paidUntil:current.paidUntil},30000)
+        if (info.value!==current || !/^[a-f0-9-]{36}$/i.test(result.checkoutId) || (id && id!==result.checkoutId)) throw new Error('Checkout changed')
+        const url = trustedCheckoutUrl(result.checkoutUrl,'paypal')
+        try { sessionStorage.setItem(paypalCheckoutStorage,result.checkoutId) } catch { /* Return URL also carries the checkout ID. */ }
+        window.location.assign(url)
+      }
+      error.value = false
+    } catch {
+      await refresh()
+      error.value = true
+    } finally { busy.value = false }
+    return
+  }
+  if (current.provider !== 'stripe' || !current.canResumeRenewal) return
   const accepted = window.confirm(en.value
     ? 'Turn automatic renewal back on? Your subscription will be charged on its next billing date.'
     : '确定重新开启自动续费？本期到期后，系统将按当前订阅套餐自动扣款。')
@@ -646,12 +675,20 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       : (en ? 'WeChat monthly pass · No automatic renewal.' : '微信月卡 · 不自动续费。') }}</p>
     <p v-else-if="info?.status === 'renewal_resume_pending'" role="status">{{ en ? 'Confirming renewal resumption.' : '正在核对恢复续费结果。' }}</p>
     <p v-else-if="info?.cancelAtEnd">{{ en ? 'Automatic renewal is off.' : '已关闭自动续费。' }}</p>
-    <div v-if="info?.provider === 'stripe' && info.canResumeRenewal" class="membership-actions">
+    <p v-if="info?.renewalAuthorization && info.canStop && info.paidUntil" role="status">
+      {{ en ? 'PayPal automatic renewal is on. Next payment' : 'PayPal 自动续费已开启，下次扣款时间' }}
+      {{ new Date(info.paidUntil).toLocaleString(en ? 'en-US' : 'zh-CN') }}
+    </p>
+    <div v-if="info?.renewalAuthorization && info.pendingCheckoutId && (info.canResumeCheckout || info.canConfirmPurchase)" class="membership-actions">
+      <button type="button" :disabled="busy" @click="resumeRenewal">{{ en ? 'Continue PayPal authorization' : '继续 PayPal 续费授权' }}</button>
+    </div>
+    <div v-if="info?.canResumeRenewal && (info.provider === 'stripe' || info.provider === 'paypal')" class="membership-actions">
       <button type="button" :disabled="busy" @click="resumeRenewal">{{ en ? 'Resume automatic renewal' : '重新开启自动续费' }}</button>
     </div>
     <div v-if="info?.wechatCanRenew && !info.wechatPrepaidPlans" class="membership-actions">
       <button type="button" :disabled="busy" @click="wechatDialog?.open({kind:'MONTH',plan:info?.plan})">{{ en ? 'Buy the next month with WeChat' : '微信续购一个月' }}</button>
     </div>
+    <p v-if="info?.canStop && !info.cancelAtEnd">{{ en ? 'To prepay one month or one quarter, turn off automatic renewal first.' : '如需提前购买下个月或下个季度，请先关闭自动续费。' }}</p>
     <fieldset v-if="passOptions.length && (info?.wechatGiftPlans?.length || info?.wechatQuarterlyPlans?.length || info?.wechatPrepaidPlans?.length)" class="pass-methods" :disabled="busy">
       <legend>{{ en ? 'One-time payment · No automatic renewal' : '一次性付款 · 不自动续费' }}</legend>
       <div class="membership-actions">
@@ -678,7 +715,7 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       class="upgrade-options">
       <h2>{{ en ? 'One-time membership passes' : '一次性会员套餐' }}</h2>
       <p>{{ info?.passBoundary || info?.paidUntil
-        ? (en ? 'Pay now. The new pass begins when your current membership ends.' : '现在付款，新套餐在当前会员到期后生效。')
+        ? (en ? 'Pay now. Your next pass starts when this membership ends. Get 5% off three months.' : '现在付款，新套餐在当前会员到期后生效。季卡按三个月原价打 95 折。')
         : (en ? 'Quarterly passes are 5% off and renew only if you buy another pass.' : '季卡按三个月原价打 95 折，到期不自动续费。') }}</p>
       <div class="membership-actions">
         <template v-if="info?.wechatPrepaidPlans?.length">

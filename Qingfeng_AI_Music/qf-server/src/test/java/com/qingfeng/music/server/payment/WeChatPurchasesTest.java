@@ -84,6 +84,23 @@ class WeChatPurchasesTest {
             .put("currency",usd?"usd":"cny").put("amount",amount).put("amount_captured",amount).put("amount_refunded",refunded).put("refunded",refunded==amount);
         charge.putObject("payment_method_details").put("type",usd?"card":"wechat_pay");return result;
     }
+    @Test void allTiersOfferTheSameQuarterlyDiscountAcrossMethods() throws Exception {
+        migrate("V84__annual_membership_credit_windows.sql","V92__usd_membership_passes.sql");
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        purchases=new WeChatPurchases(db,tx,ledger,gateway,rates,new PaymentCatalog(env),env);
+        for(var tier:Map.of("basic",2822,"standard",7382,"premium",14222).entrySet()) {
+            String code=tier.getKey()+"-quarterly";
+            assertEquals(tier.getValue().longValue(),quote("MONTH",code,null,null).get("usdMinor"));
+            for(String method:List.of("card","apple_pay","paypal")) {
+                boolean paypal="paypal".equals(method);
+                var request=new WeChatPurchases.Pass(code,method,false,tier.getValue(),null);
+                var order=purchases.reservePass(a,request,paypal?"PAYPAL_SANDBOX":gateway.provider(),
+                    paypal?"merchant":gateway.merchantId(),"sandbox",r->{});
+                assertEquals(BigDecimal.valueOf(tier.getValue(),2),order.amount());
+                db.update("UPDATE payment_order SET status='CANCELLED' WHERE id=?",order.id());
+            }
+        }
+    }
     @ParameterizedTest @ValueSource(strings={"card","apple_pay","paypal"})
     void usdPassReservedAndSettledOnce(String method) throws Exception {
         migrate("V84__annual_membership_credit_windows.sql","V92__usd_membership_passes.sql");
