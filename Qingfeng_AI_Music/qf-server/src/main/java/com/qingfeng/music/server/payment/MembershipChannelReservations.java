@@ -14,7 +14,7 @@ final class MembershipChannelReservations {
     }
     static void requireOtherChannelFree(JdbcTemplate db,String owner,boolean paypal) {
         if(installed(db,"wechat_payment_quote") && !db.queryForList("SELECT q.id FROM wechat_payment_quote q JOIN payment_order o ON o.id=q.order_id WHERE q.owner_id=? AND q.kind IN ('MONTH','UPGRADE') AND o.status IN ('CREATING','CREATION_UNKNOWN','PENDING')",owner).isEmpty())
-            throw new ResponseStatusException(HttpStatus.CONFLICT,"已有微信会员待付订单，请先处理原订单");
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"已有会员待付订单，请先处理原订单");
         String other=paypal?"stripe_membership_checkout":"paypal_membership_checkout";
         if(installed(db,other) && !db.queryForList("SELECT id FROM "+other+" WHERE owner_id=? AND active_owner=?",owner,owner).isEmpty())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"已有其他渠道的订阅或待付订单，请先处理原订阅");

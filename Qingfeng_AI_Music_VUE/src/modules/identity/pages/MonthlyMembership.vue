@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { locale } from '../../../shared/i18n'
 import { currentCreatorId, requestJson } from '../../../shared/http/api-client'
 import { trustedCheckoutUrl, type Order } from '../model/order-history'
+import { paypalOrderAction } from '../api/paypal-order-actions'
 import NavIcon from '../../../shared/ui/NavIcon.vue'
 import WeChatQuoteDialog from '../components/WeChatQuoteDialog.vue'
 import PaymentGuidanceDialog from '../components/PaymentGuidanceDialog.vue'
@@ -15,10 +16,11 @@ interface UpgradeOffer { plan: string; amountMinor: number; credits: number; mon
 interface Membership {
   available: boolean; plans?: Plan[]; annualAvailable?: boolean; annualPlans?: Plan[]; plan?: string; status?: string
   paymentMethods?: MethodOption[]; paymentMethod?: PaymentMethod
-  provider?: 'stripe' | 'paypal' | 'wechat'
+  provider?: 'stripe' | 'paypal' | 'wechat' | 'pass'
+  passMethods?: PaymentMethod[]; passBoundary?: string; giftBoundary?: string
   wechatCanRenew?: boolean; wechatNextPeriod?: string; wechatPendingOrderId?: string
   wechatPrepaidPlans?: Plan[]; wechatQuarterlyPlans?: Plan[]; wechatGiftPlans?: Plan[]; wechatQuarterly?: boolean
-  wechatPendingQuote?: { cnyMinor: number }
+  wechatPendingQuote?: { cnyMinor?: number; usdMinor?: number; paymentMethod?: PaymentMethod }
   annualPaymentMethods?: MethodOption[]
   paidUntil?: string; nextPurchaseAt?: string; cancelAtEnd?: boolean; canStop?: boolean; canResumeRenewal?: boolean; pendingCheckoutId?: string
   needsReview?: boolean
@@ -42,6 +44,32 @@ const loading = ref(true)
 const statusConfirmed = ref(false)
 const billing = ref<'month' | 'year'>('month')
 const paymentMethod = ref<PaymentMethod>('card')
+const passChoice = ref<PaymentMethod>('wechat_pay')
+const passOptions = computed<PaymentMethod[]>(() => info.value?.passMethods ?? ['wechat_pay'])
+const passMethod = computed(() => passOptions.value.includes(passChoice.value) ? passChoice.value : passOptions.value[0] ?? 'wechat_pay')
+const pendingMethod = computed(() => info.value?.wechatPendingQuote?.paymentMethod ?? 'wechat_pay')
+const passError = ref('')
+async function buyPass(plan: Plan, gift = false) {
+  const owner = currentCreatorId(), method = passMethod.value
+  if (!owner || busy.value || !info.value || !passOptions.value.includes(method)) return
+  passError.value = ''
+  if (method === 'wechat_pay') {
+    await wechatDialog.value?.open({kind:'MONTH',plan:plan.code,...(gift ? {packageId:'gift-conversion'} : {})})
+    return
+  }
+  busy.value = true
+  try {
+    const order = await requestJson<{orderId:string;checkoutUrl:string}>('app/membership/passes','POST',{
+      plan: plan.code, paymentMethod: method, amountMinor: plan.priceMinor, giftConversion: gift,
+      expectedBoundary: gift ? info.value.giftBoundary : info.value.passBoundary,
+    },30000)
+    if (owner !== currentCreatorId()) return
+    window.location.assign(trustedCheckoutUrl(order.checkoutUrl,method === 'paypal' ? 'paypal' : 'stripe'))
+  } catch {
+    await refresh()
+    passError.value = en.value ? 'Check your order status before trying again.' : '未能打开付款页，请核对订单状态后再试。'
+  } finally { busy.value = false }
+}
 const wechatDialog = ref<InstanceType<typeof WeChatQuoteDialog>>()
 const methodLabels: Record<PaymentMethod, [string,string]> = {
   card:['银行卡','Credit / debit card'],apple_pay:['Apple Pay','Apple Pay'],paypal:['PayPal','PayPal'],
@@ -184,7 +212,7 @@ async function readWeChatOrder() {
   if (!id) return
   wechatOrderStatus.value = undefined
   try {
-    const result = await requestJson<Pick<Order, 'orderId' | 'status'>>(`app/stripe/orders/${encodeURIComponent(id)}`)
+    const result = await requestJson<Pick<Order, 'orderId' | 'status'>>(`app/${pendingMethod.value==='paypal'?'paypal':'stripe'}/orders/${encodeURIComponent(id)}`)
     if (result.orderId===id && info.value?.wechatPendingOrderId===id) wechatOrderStatus.value = result
   } catch { /* Keep the check action available when status cannot be confirmed. */ }
 }
@@ -482,6 +510,14 @@ async function wechatOrder(action: 'resume' | 'cancel') {
   if(busy.value || !owner || !orderId) return
   busy.value=true
   try {
+    if (pendingMethod.value === 'paypal') {
+      let result = await paypalOrderAction(owner,orderId,action==='cancel'?'close':'resume')
+      if (action==='resume' && result.status==='APPROVED') result = await paypalOrderAction(owner,orderId,'capture')
+      if (action==='resume' && result.status==='CHECKOUT' && result.checkoutUrl)
+        window.location.assign(trustedCheckoutUrl(result.checkoutUrl,'paypal'))
+      else { await refresh(); if (result.status==='PAID') emit('paid') }
+      return result.status==='CANCELLED'
+    }
     const result=await requestJson<import('../components/WeChatQuoteDialog.vue').WeChatPayment>(`app/stripe/orders/${encodeURIComponent(orderId)}/${action}`,'POST',undefined,30000)
     if (owner !== currentCreatorId() || result.orderId !== orderId) throw new Error('Payment order changed')
     const payable = result.status === 'PENDING' || !result.status
@@ -544,8 +580,8 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
       <p v-if="guidanceMessage" role="status">{{ guidanceMessage }}</p>
       <template v-if="guidanceView === 'replace'">
         <p v-if="hasPending">
-          {{ en ? 'Original order' : '原订单' }} · {{ info?.plan ? planName(info.plan) + ' · ' : '' }}{{ methodLabels[info?.wechatPendingOrderId ? 'wechat_pay' : info?.paymentMethod ?? 'card'][en ? 1 : 0] }} · {{ info?.wechatPendingOrderId ?? info?.pendingCheckoutId }}
-          <template v-if="info?.wechatPendingOrderId && info.wechatPendingQuote"> · ¥{{ (info.wechatPendingQuote.cnyMinor / 100).toFixed(2) }}</template>
+          {{ en ? 'Original order' : '原订单' }} · {{ info?.plan ? planName(info.plan) + ' · ' : '' }}{{ methodLabels[info?.wechatPendingOrderId ? pendingMethod : info?.paymentMethod ?? 'card'][en ? 1 : 0] }} · {{ info?.wechatPendingOrderId ?? info?.pendingCheckoutId }}
+          <template v-if="info?.wechatPendingOrderId && info.wechatPendingQuote?.cnyMinor"> · ¥{{ (info.wechatPendingQuote.cnyMinor / 100).toFixed(2) }}</template>
         </p>
         <p v-if="canReplace">{{ en ? 'Close the original order first to change the plan or payment method.' : '更换套餐或支付方式前，需要先关闭原订单。' }}</p>
         <p v-else>{{ en ? 'The original order needs to be checked before you can select another plan.' : '原订单仍待核对，确认结果后才可重新选择。' }}</p>
@@ -616,42 +652,53 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
     <div v-if="info?.wechatCanRenew && !info.wechatPrepaidPlans" class="membership-actions">
       <button type="button" :disabled="busy" @click="wechatDialog?.open({kind:'MONTH',plan:info?.plan})">{{ en ? 'Buy the next month with WeChat' : '微信续购一个月' }}</button>
     </div>
+    <fieldset v-if="passOptions.length && (info?.wechatGiftPlans?.length || info?.wechatQuarterlyPlans?.length || info?.wechatPrepaidPlans?.length)" class="pass-methods" :disabled="busy">
+      <legend>{{ en ? 'One-time payment · No automatic renewal' : '一次性付款 · 不自动续费' }}</legend>
+      <div class="membership-actions">
+        <label v-for="method in passOptions" :key="method">
+          <input type="radio" name="pass-method" :value="method" :checked="passMethod===method" @change="passChoice=method">
+          {{ methodLabels[method][en ? 1 : 0] }}
+        </label>
+      </div>
+      <p v-if="passMethod==='apple_pay'">{{ en ? 'Choose Apple Pay at Stripe Checkout on a compatible device.' : '请使用支持 Apple Pay 的设备，在 Stripe 收银台选择 Apple Pay。' }}</p>
+    </fieldset>
+    <p v-if="passError" role="alert">{{ passError }}</p>
     <section v-if="info?.wechatGiftPlans?.length" class="upgrade-options">
       <h2>{{ en ? 'Switch to paid membership' : '转为付费会员' }}</h2>
       <p>{{ en ? 'Pay the regular monthly price and get all credits for the selected plan. Your membership end date stays the same.'
         : '按所选档位的月付原价购买，发放该档全额积分，原会员到期日不变。' }}</p>
       <div class="membership-actions">
         <button v-for="plan in info.wechatGiftPlans" :key="plan.code" type="button" :disabled="busy"
-          @click="wechatDialog?.open({kind:'MONTH',plan:plan.code,packageId:'gift-conversion'})">
-          {{ planName(plan.code) }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels.wechat_pay[en ? 1 : 0] }}
+          @click="buyPass(plan,true)">
+          {{ planName(plan.code) }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels[passMethod][en ? 1 : 0] }}
         </button>
       </div>
     </section>
-    <section v-if="info?.wechatQuarterlyPlans?.length || info?.paidUntil && info?.wechatPrepaidPlans?.length"
+    <section v-if="info?.wechatQuarterlyPlans?.length || info?.wechatPrepaidPlans?.length"
       class="upgrade-options">
       <h2>{{ en ? 'One-time membership passes' : '一次性会员套餐' }}</h2>
-      <p>{{ info?.paidUntil
+      <p>{{ info?.passBoundary || info?.paidUntil
         ? (en ? 'Pay now. The new pass begins when your current membership ends.' : '现在付款，新套餐在当前会员到期后生效。')
         : (en ? 'Quarterly passes are 5% off and renew only if you buy another pass.' : '季卡按三个月原价打 95 折，到期不自动续费。') }}</p>
       <div class="membership-actions">
-        <template v-if="info?.paidUntil">
+        <template v-if="info?.wechatPrepaidPlans?.length">
           <button v-for="plan in info.wechatPrepaidPlans" :key="plan.code" type="button" :disabled="busy"
-            @click="wechatDialog?.open({kind:'MONTH',plan:plan.code})">
-            {{ planName(plan.code) }} · {{ en ? '1 month' : '1 个月' }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels.wechat_pay[en ? 1 : 0] }}
+            @click="buyPass(plan)">
+            {{ planName(plan.code) }} · {{ en ? '1 month' : '1 个月' }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels[passMethod][en ? 1 : 0] }}
           </button>
         </template>
         <button v-for="plan in info?.wechatQuarterlyPlans" :key="plan.code" type="button" :disabled="busy"
-          @click="wechatDialog?.open({kind:'MONTH',plan:plan.code})">
-          {{ planName(plan.code.replace(/-quarterly$/, '')) }} · {{ en ? '3 months' : '3 个月' }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels.wechat_pay[en ? 1 : 0] }}
+          @click="buyPass(plan)">
+          {{ planName(plan.code.replace(/-quarterly$/, '')) }} · {{ en ? '3 months' : '3 个月' }} · ${{ (plan.priceMinor / 100).toFixed(2) }} · {{ methodLabels[passMethod][en ? 1 : 0] }}
         </button>
       </div>
     </section>
-    <p v-if="info?.wechatNextPeriod">{{ en ? 'The next month is paid and will start when the current period ends. Paid through ' : '下期月卡已付款，将于当前周期结束后生效。已购有效期至 ' }}{{ new Date(info.wechatNextPeriod).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
+    <p v-if="info?.wechatNextPeriod">{{ en ? 'The next pass is paid and will start when the current period ends. Paid through ' : '下期套餐已付款，将于当前周期结束后生效。已购有效期至 ' }}{{ new Date(info.wechatNextPeriod).toLocaleString(en ? 'en-US' : 'zh-CN') }}</p>
     <div v-if="info?.wechatPendingOrderId" data-testid="wechat-membership-recovery">
-      <p role="status">{{ en ? 'You have an unfinished WeChat membership order. Continue that order or cancel it before choosing another payment method.' : '有一笔微信会员订单待处理。可以继续付款，或取消原订单后再选择其他支付方式。' }}</p>
+      <p role="status">{{ pendingMethod==='wechat_pay' ? (en ? 'You have an unfinished WeChat membership order. Continue or cancel it first.' : '有一笔微信会员订单待处理。可以继续付款，或取消原订单后再选择其他支付方式。') : en ? 'You have an unfinished membership order. Continue that order or cancel it before choosing another payment method.' : '有一笔会员订单待处理。可以继续付款，或取消原订单后再选择其他支付方式。' }}</p>
       <div class="membership-actions">
-        <button type="button" :disabled="busy" @click="wechatOrder('resume')">{{ en ? 'Continue WeChat payment' : '继续微信付款' }}</button>
-        <button type="button" :disabled="busy" @click="wechatOrder('cancel')">{{ en ? 'Cancel unpaid order' : '取消微信待付订单' }}</button>
+        <button type="button" :disabled="busy" @click="wechatOrder('resume')">{{ pendingMethod==='wechat_pay' ? (en ? 'Continue WeChat payment' : '继续微信付款') : en ? 'Continue payment' : '继续付款' }}</button>
+        <button type="button" :disabled="busy" @click="wechatOrder('cancel')">{{ en ? 'Cancel unpaid order' : '取消待付订单' }}</button>
         <button type="button" :disabled="busy" @click="showGuidance('replace')">{{ en ? 'Change plan or payment method' : '更换套餐或支付方式' }}</button>
       </div>
     </div>
@@ -903,6 +950,9 @@ onUnmounted(() => window.removeEventListener('pageshow', returnedFromCache))
 .membership-current strong { font-size: 20px; }
 .membership-current strong span { margin-left: 12px; font-size: 13px; font-weight: 500; color: #816d65; }
 .membership-current p { margin: 0; font-size: 13px; }
+.pass-methods { margin: 16px 0; border: 1px solid #e6dfde; border-radius: 14px; padding: 12px 18px; }
+.pass-methods label { cursor: pointer; padding: 8px; }
+.pass-methods input { accent-color: #be4031; }
 .gift-membership { padding: 18px 22px; margin: 16px 0; border: 1px solid #e6dfde; border-radius: 14px; }
 .gift-membership p { margin: 8px 0 0; font-size: 13px; }
 .member-benefits { padding: 24px; border: 1px solid #e6dfde; border-radius: 18px; }

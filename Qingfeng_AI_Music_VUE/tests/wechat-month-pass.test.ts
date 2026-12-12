@@ -241,3 +241,23 @@ it('rejects unsafe, conflicting and terminal H5 actions for both checkout and re
     ]) expect(validResponse(path, 'POST', { ...pending, wechatH5Url: invalid }, 200)).toBe(false)
   }
 })
+
+it.each(['card','apple_pay','paypal'])('sends the confirmed one-time quarter and boundary through %s',async method=>{
+  const boundary='2027-01-01T00:00:00Z'
+  request.mockResolvedValueOnce({available:true,passMethods:['wechat_pay','card','apple_pay','paypal'],
+    paidUntil:boundary,passBoundary:boundary,wechatQuarterlyPlans:[{code:'basic-quarterly',priceMinor:2822,credits:100}]})
+    .mockImplementationOnce(()=>new Promise(()=>{}))
+  const root=document.createElement('div'),app=createApp(MonthlyMembership)
+  app.mount(root);await flush()
+  const radio=root.querySelector<HTMLInputElement>('.pass-methods input[value="'+method+'"]')!
+  radio.checked=true
+  radio.dispatchEvent(new Event('change',{bubbles:true}))
+  await flush()
+  const button=Array.from(root.querySelectorAll('button')).find(b=>b.textContent?.includes('28.22'))!
+  button.click();button.click();await flush()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(request).toHaveBeenLastCalledWith('app/membership/passes','POST',{
+    plan:'basic-quarterly',paymentMethod:method,giftConversion:false,amountMinor:2822,expectedBoundary:boundary,
+  },30000)
+  app.unmount()
+})

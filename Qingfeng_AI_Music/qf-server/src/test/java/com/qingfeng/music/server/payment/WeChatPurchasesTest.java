@@ -75,13 +75,73 @@ class WeChatPurchasesTest {
     }
     ObjectNode nativePayment(String intent,long refunded) {
         var q=db.queryForMap("SELECT * FROM wechat_payment_quote WHERE REPLACE(order_id,'-','')=?",intent.substring(3));
-        long amount=((Number)q.get("cny_minor")).longValue();
-        var result=json.createObjectNode().put("id",intent).put("status","succeeded").put("currency","cny")
+        boolean usd=q.get("pass_method")!=null;
+        long amount=((Number)q.get(usd?"usd_minor":"cny_minor")).longValue();
+        var result=json.createObjectNode().put("id",intent).put("status","succeeded").put("currency",usd?"usd":"cny")
             .put("amount_received",amount).put("livemode",false);
         var charge=result.putObject("latest_charge").put("object","charge").put("id","ch_"+intent.substring(3))
             .put("payment_intent",intent).put("status","succeeded").put("paid",true).put("captured",true).put("livemode",false)
-            .put("currency","cny").put("amount",amount).put("amount_captured",amount).put("amount_refunded",refunded).put("refunded",refunded==amount);
-        charge.putObject("payment_method_details").put("type","wechat_pay");return result;
+            .put("currency",usd?"usd":"cny").put("amount",amount).put("amount_captured",amount).put("amount_refunded",refunded).put("refunded",refunded==amount);
+        charge.putObject("payment_method_details").put("type",usd?"card":"wechat_pay");return result;
+    }
+    @ParameterizedTest @ValueSource(strings={"card","apple_pay","paypal"})
+    void usdPassReservedAndSettledOnce(String method) throws Exception {
+        migrate("V84__annual_membership_credit_windows.sql","V92__usd_membership_passes.sql");
+        ledger=new JdbcFencedCreditsLedger(new JdbcCreditsLedger(db,tx),db,tx);
+        purchases=new WeChatPurchases(db,tx,ledger,gateway,rates,new PaymentCatalog(env),env);
+        buy();
+        Instant boundary=ledger.membershipPeriods().active("a").orElseThrow().end();
+        boolean paypal=method.equals("paypal");
+        String provider=paypal?"PAYPAL_SANDBOX":gateway.provider(),merchant=paypal?"merchant":gateway.merchantId();
+        assertThrows(ResponseStatusException.class,()->purchases.reservePass(a,new WeChatPurchases.Pass(
+            "basic-quarterly",method,false,1,boundary.toString()),provider,merchant,"sandbox",r->{}));
+        var request=new WeChatPurchases.Pass("basic-quarterly",method,false,2822,boundary.toString());
+        String id=purchases.reservePass(a,request,provider,merchant,"sandbox",r->{}).id();
+        assertThrows(ResponseStatusException.class,()->purchases.reservePass(a,request,provider,merchant,"sandbox",r->{}));
+        var order=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+        assertEquals(new BigDecimal("28.22"),order.get("amount"));
+        if(paypal) {
+            assertThrows(RuntimeException.class,()->purchases.paypalCredit(order,"wrong","sandbox"));
+            settlePayPal(id,new BigDecimal("28.22"));
+        } else {
+            var session=session(id).put("currency","usd").put("amount_total",2822);
+            assertThrows(ResponseStatusException.class,()->purchases.prepareReceipt(order,session));
+            session.putArray("payment_method_types").add("card");
+            var receipt=purchases.prepareReceipt(order,session);
+            tx.executeWithoutResult(t->purchases.credit(order,session,receipt));
+        }
+        db.update("UPDATE payment_order SET status='PAID',provider_capture_id='CAP' WHERE id=?",id);
+        assertEquals(100,ledger.balance("a"));
+        assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM p0_credit_batch WHERE membership_period_ref LIKE ?",Integer.class,"%:"+id));
+        if(paypal) {
+            var settled=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+            var refund=new PayPalEntitlementAdapter.Fact("R1","CAP","USD",1400,0,"COMPLETED");
+            tx.executeWithoutResult(t->{
+                purchases.paypalCredit(settled,merchant,"sandbox");
+                for(int i=0;i<2;i++)purchases.paypalRisk(settled,merchant,"sandbox","PARTIALLY_REFUNDED",refund);
+                assertEquals(1400,db.queryForObject("SELECT refund_minor FROM wechat_payment_quote WHERE id=?",Integer.class,id));
+                purchases.paypalRisk(settled,merchant,"sandbox","REFUNDED",null);
+            });
+            assertEquals(boundary,ledger.membershipPeriods().nextNonOverlappingStart("a").orElseThrow());
+            var view=new HashMap<String,Object>();
+            purchases.enrich("a",view,true);
+            assertTrue(view.containsKey("wechatQuarterlyPlans"));
+            assertFalse(view.containsKey("wechatNextPeriod"));
+            assertEquals(1600L,quote("UPGRADE","standard",null,ledger.membershipPeriods().active("a").orElseThrow().invoice()).get("usdMinor"));
+        }
+    }
+    void settlePayPal(String id,BigDecimal amount) {
+        var payments=new PayPalPaymentService(db,tx,ledger,new PaymentCatalog(env),env);
+        ReflectionTestUtils.setField(payments,"passes",purchases);
+        ReflectionTestUtils.setField(payments,"environment","sandbox");
+        ReflectionTestUtils.setField(payments,"merchantId","merchant");
+        db.update("UPDATE payment_order SET provider_link_id='PP',status='PENDING' WHERE id=?",id);
+        assertThrows(ResponseStatusException.class,()->payments.settle(id,new PayPalCheckoutGateway.Snapshot(
+            "PP",id,"COMPLETED","merchant","CAP","COMPLETED",BigDecimal.ONE,"USD")));
+        var snapshot=new PayPalCheckoutGateway.Snapshot("PP",id,"COMPLETED","merchant","CAP","COMPLETED",amount,"USD");
+        payments.settle(id,snapshot);
+        payments.settle(id,snapshot);
+        assertEquals("PAID",db.queryForObject("SELECT status FROM payment_order WHERE id=?",String.class,id));
     }
     String buy() { String id=reserve(quote("MONTH","basic",null,null));paid(id);return id; }
     @Test void cnyQuotePreservesUsdCatalogAndFrozenRequestAcrossRateChanges() {
@@ -194,7 +254,9 @@ class WeChatPurchasesTest {
         assertThrows(ResponseStatusException.class,()->quote("MONTH","basic-quarterly",null,null));
     }
 
-    @Test void giftConversionChargesTheFullPriceAndPreservesTheGiftExpiry() throws Exception {
+    @ParameterizedTest @ValueSource(strings={"wechat_pay","paypal","apple_pay","card"})
+    void giftConversionChargesTheFullPriceAndPreservesTheGiftExpiry(String method) throws Exception {
+        migrate("V92__usd_membership_passes.sql");
         migrate("V71__manual_user_entitlements.sql");
         db.update("""
             INSERT INTO ops_user_entitlement_operation(request_id,actor_id,actor_name,owner_id,kind,plan_code,days,reason,note,
@@ -213,9 +275,24 @@ class WeChatPurchasesTest {
         var conversion=quote("MONTH","standard","gift-conversion",null);
         assertEquals(2590L,conversion.get("usdMinor"));
         assertEquals(300L,conversion.get("credits"));
-        var id=reserve(conversion);
-        paid(id);
-        paid(id);
+        if("wechat_pay".equals(method)) {
+            var id=reserve(conversion);
+            paid(id);
+            paid(id);
+        } else {
+            boolean paypal="paypal".equals(method);
+            var request=new WeChatPurchases.Pass("standard",method,true,2590,expiry.toString());
+            String id=purchases.reservePass(a,request,paypal?"PAYPAL_SANDBOX":gateway.provider(),
+                paypal?"merchant":gateway.merchantId(),"sandbox",r->{}).id();
+            if(paypal)settlePayPal(id,new BigDecimal("25.90"));
+            else {
+                var order=db.queryForMap("SELECT * FROM payment_order WHERE id=?",id);
+                var session=session(id).put("currency","usd").put("amount_total",2590);
+                session.putArray("payment_method_types").add("card");
+                var receipt=purchases.prepareReceipt(order,session);
+                tx.executeWithoutResult(t->purchases.credit(order,session,receipt));
+            }
+        }
         assertEquals(300,ledger.balance("a"));
         assertEquals(expiry,ledger.membershipPeriods().active("a").orElseThrow().end());
         assertThrows(ResponseStatusException.class,()->quote("MONTH","standard","gift-conversion",null));

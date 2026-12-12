@@ -453,7 +453,9 @@ final class StripeMemberships {
     }
 
     private boolean renewalConflicts(String owner) {
-        return !db.queryForList("SELECT invoice_ref FROM membership_period WHERE owner_id=? AND starts_at>CURRENT_TIMESTAMP(6)",owner).isEmpty()
+        var funding=((JdbcFencedCreditsLedger)ledger).membershipPeriods().funding();
+        return !db.queryForList("SELECT p.invoice_ref FROM membership_period p WHERE p.owner_id=? AND p.starts_at>CURRENT_TIMESTAMP(6)"
+            + funding.calendarPeriodFilter(""),owner).isEmpty()
             || !db.queryForList("SELECT id FROM payment_order WHERE creator_id=? AND status IN ('CREATING','CREATION_UNKNOWN','PENDING')",owner).isEmpty();
     }
 

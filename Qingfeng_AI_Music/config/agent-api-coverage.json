@@ -447,6 +447,7 @@
       "controller": "StripePaymentController",
       "source": "com/qingfeng/music/server/payment/StripePaymentController.java",
       "mappingDeclarations": [
+        "@PostMapping(\"/api/app/membership/passes\")",
         "@GetMapping(\"/api/app/stripe/membership\")",
         "@PostMapping(\"/api/app/stripe/membership/pricing/check\")",
         "@PostMapping(\"/api/app/stripe/membership/upgrade/{id}/cancel\")",

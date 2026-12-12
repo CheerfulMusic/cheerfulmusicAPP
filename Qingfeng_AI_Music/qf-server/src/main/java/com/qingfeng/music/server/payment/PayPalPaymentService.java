@@ -42,6 +42,16 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     @org.springframework.beans.factory.annotation.Autowired
     void memberships(org.springframework.beans.factory.ObjectProvider<PayPalMemberships> memberships) { this.memberships=memberships; }
     boolean checkoutPaused() { return configuration.getProperty("qingfeng.singer.limited", Boolean.class, false); }
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private WeChatPurchases passes;
+    private static boolean pass(Map<String,Object> row) {
+        return row.get("package_id") instanceof String sku && sku.startsWith("pass-");
+    }
+    Map<String,Object> createPass(com.qingfeng.music.server.security.CreatorPrincipal principal,WeChatPurchases.Pass request) {
+        if(passes==null || checkoutPaused() || !membershipPurchasingReady(principal) || !"paypal".equals(request.paymentMethod()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"PayPal 尚未开放");
+        var order=passes.reservePass(principal,request,provider(),merchantId,environment,row->{});
+        return createLink(order.id(),provider(),order.title(),order.amount(),"USD");
+    }
     boolean membershipSettlementReady() { return ready()&&!localLive()&&inboxEnabled&&inbox!=null; }
     boolean membershipPurchasingReady(com.qingfeng.music.server.security.CreatorPrincipal principal) {
         return principal!=null&&membershipSettlementReady()&&purchaseAllowed(principal.id())
@@ -171,8 +181,11 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             db.update("INSERT INTO payment_order(id,creator_id,package_id,amount,currency,credits,status,created_at,provider) VALUES(?,?,?,?,?,?,?,CURRENT_TIMESTAMP(6),?)",id,owner,p.id(),p.amount(),p.currency(),p.credits(),"CREATING",type);
             if (PaymentCatalog.isMemberPack(p.id())) packs.reserve(owner,id,p.id(),periodRef,java.time.Duration.ZERO);
         });
+        return createLink(id,type,p.title(),p.amount(),p.currency());
+    }
+    private Map<String,Object> createLink(String id,String type,String title,BigDecimal amount,String currency) {
         PayPalCheckoutGateway.Created link;
-        try{link=gateway().create(id,p.title(),p.amount(),p.currency(),returnBase+"?paypal_order="+id,returnBase+"?paypal_cancel="+id);}
+        try{link=gateway().create(id,title,amount,currency,returnBase+"?paypal_order="+id,returnBase+"?paypal_cancel="+id);}
         catch(PayPalCheckoutGateway.ProviderBusy busy){
             db.update("UPDATE payment_order SET status='FAILED',failure_code='CREATE_NOT_STARTED' WHERE id=? AND status='CREATING' AND provider_link_id IS NULL",id);
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付通道繁忙，本次尚未创建支付单，请稍后重试");
@@ -299,6 +312,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             view.put("amount", amount);
             view.put("currency", currency);
         }
+        if(pass(row)) {
+            view.put("packageId",row.get("package_id"));
+            view.put("purchaseKind","MONTH");
+        }
         if (MemberPackOrders.isPack(row)) {
             view.put("packageId",row.get("package_id"));
             packs.describe(view,row);
@@ -350,6 +367,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
     }
 
     private boolean expiredUncapturedPack(Map<String,Object> row,PayPalCheckoutGateway.Snapshot snapshot) {
+        if(pass(row))return noCapture(snapshot) && passes.paypalExpired(row,merchantId,environment);
         return MemberPackOrders.isPack(row) && noCapture(snapshot)
             && (isOpenCheckout(snapshot) || "APPROVED".equals(snapshot.orderStatus()) || "VOIDED".equals(snapshot.orderStatus()))
             && !packs.payable(row);
@@ -438,6 +456,16 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
         if (cancellationRequested(current) || !"PENDING".equals(current.get("status"))) return orderView(id,current);
         var captured=gateway.capture(remote,"c"+id); check(r,captured); settle(id,captured); return order(owner,id);
     }
+    private void passRisk(String id,String capture,String status,PayPalEntitlementAdapter.Fact refund) {
+        String owner=db.queryForObject("SELECT creator_id FROM payment_order WHERE id=? AND provider=?",String.class,id,provider());
+        db.queryForList("SELECT id FROM creator WHERE id=? FOR UPDATE",owner);
+        if(db.update("UPDATE payment_order SET provider_capture_id=? WHERE id=? AND provider=? AND (provider_capture_id IS NULL OR provider_capture_id=?)",
+            capture,id,provider(),capture)==0) {
+            if(!capture.equals(db.queryForObject("SELECT provider_capture_id FROM payment_order WHERE id=?",String.class,id)))
+                throw new IllegalStateException("Capture mismatch");
+        }
+        passes.paypalRisk(db.queryForMap("SELECT * FROM payment_order WHERE id=? FOR UPDATE",id),merchantId,environment,status,refund);
+    }
     void settle(String id,PayPalCheckoutGateway.Snapshot s){
         tx.executeWithoutResult(t->{
             String owner=db.queryForObject("SELECT creator_id FROM payment_order WHERE id=? AND provider=?",String.class,id,provider());
@@ -449,12 +477,12 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             if(!"COMPLETED".equals(s.orderStatus()) || !"COMPLETED".equals(s.captureStatus()) || s.captureId()==null || s.captureId().isBlank()) throw new ResponseStatusException(HttpStatus.CONFLICT,"PayPal 付款尚未完成");
             Object old=row.get("provider_capture_id"); if(old!=null&&!old.equals(s.captureId())) throw new ResponseStatusException(HttpStatus.CONFLICT,"支付记录不匹配");
             if (needsOrderReview(row)) db.update("UPDATE payment_order SET failure_code=NULL WHERE id=? AND failure_code=?",id,row.get("failure_code"));
-            packs.credit(row);
+            if(pass(row))passes.paypalCredit(row,merchantId,environment);else packs.credit(row);
             if (!"PAID".equals(row.get("status")) || old == null) {
                 // The next scan now checks the capture. Leave its own schedule intact on replay.
                 db.update("UPDATE payment_order SET status='PAID',provider_capture_id=?,reconcile_after=NULL WHERE id=?",s.captureId(),id);
             }
-            if(ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger fenced){
+            if(!pass(row) && ledger instanceof com.qingfeng.music.infrastructure.persistence.credits.JdbcFencedCreditsLedger fenced){
                 fenced.bindPayment("PAYPAL",merchantId,environment,owner,id,s.captureId(),s.currency());
                 if(!db.queryForList("SELECT id FROM payment_risk_case WHERE order_id=? AND owner_id=? AND provider=? AND status IN ('OPEN','REVIEW') FOR UPDATE",id,owner,provider()).isEmpty())
                     fenced.holdPaymentForReview("PAYPAL",merchantId,environment,owner,id,s.captureId(),s.currency(),"paypal-unresolved-pre-settlement-risk");
@@ -481,6 +509,7 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
             legacyBoundary().requireMutable(local);
             proof.assertCurrent(local,merchantId,environment);
             if(!"PAID".equals(local.get("status"))){
+                if(pass(local))throw new IllegalStateException("Pass requires membership review");
                 packs.credit(local);
                 db.update("UPDATE payment_order SET status='PAID',provider_link_id=?,provider_capture_id=?,failure_code=CASE WHEN failure_code=? THEN failure_code ELSE NULL END,reconcile_after=NULL WHERE id=? AND creator_id=? AND provider=?",proof.remoteOrder(),proof.capture(),MemberPackOrders.LATE_RECEIPT,proof.order(),proof.owner(),provider());
             }
@@ -581,6 +610,10 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                 correlatedNewOrder=true;
                 var expected=new HashMap<>(local);expected.put("provider_link_id",snapshot.orderId());check(expected,snapshot);
                 if(local.get("provider_link_id")!=null&&!snapshot.orderId().equals(local.get("provider_link_id")))throw new IllegalStateException("Provider order mismatch");
+                if(pass(local) && Set.of("REFUNDED","PARTIALLY_REFUNDED","REVERSED").contains(snapshot.captureStatus())) {
+                    inbox.completeOwned(event,(String)local.get("creator_id"),()->passRisk(order,snapshot.captureId(),snapshot.captureStatus(),null));
+                    return true;
+                }
                 if(fencedMode&&Set.of("REFUNDED","PARTIALLY_REFUNDED","REVERSED").contains(snapshot.captureStatus())){
                     String owner=(String)local.get("creator_id");
                     PayPalCaptureRecoveryProof.Proven original=null;
@@ -658,6 +691,17 @@ public class PayPalPaymentService implements VerifiedPaymentProcessor {
                 for(String order:orders){mutableOrder(order);owners.add(db.queryForObject("SELECT creator_id FROM payment_order WHERE id=? AND provider=?",String.class,order,provider()));}
                 if(fencedMode&&(orders.size()!=1||owners.size()!=1))throw new IllegalStateException("Financial identity must bind one owner and order");
                 var fact=financial;
+                if(fencedMode && orders.size()==1 && pass(db.queryForMap("SELECT package_id FROM payment_order WHERE id=?",orders.first()))) {
+                    String captureId=captures.iterator().next();
+                    var capture=gateway().retrieveCapture(captureId);
+                    if(!captureId.equals(capture.path("id").asString()))throw new IllegalStateException("Capture mismatch");
+                    inbox.completeOwned(event,owners.first(),()->{
+                        passRisk(orders.first(),captureId,capture.path("status").asString(),
+                            "PAYMENT.CAPTURE.REFUNDED".equals(event.type())?fact:null);
+                        risks.recordVerified(provider(),resource,event.type(),orders.first(),event.eventId());
+                    });
+                    return true;
+                }
                 // Financial GETs run before completeOwned's owner transaction. A denied reporting
                 // permission remains durable waiting, never a fabricated loss or a cleared hold.
                 if(fencedMode&&orders.size()==1&&"PAID".equals(db.queryForObject("SELECT status FROM payment_order WHERE id=? AND provider=?",String.class,orders.first(),provider()))){

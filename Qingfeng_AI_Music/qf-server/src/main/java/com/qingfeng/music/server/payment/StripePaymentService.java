@@ -212,6 +212,20 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         return create(creator,packageId,null);
     }
 
+    boolean passAllowed(CreatorPrincipal creator,String method) {
+        return ("card".equals(method)||"apple_pay".equals(method)) && enabled && !checkoutPaused
+            && membershipSalesAllowed(creator) && paymentMethods.acceptanceCatalog(true).stream()
+                .anyMatch(m->method.equals(m.get("id")) && Boolean.TRUE.equals(m.get("enabled")));
+    }
+
+    Map<String,Object> createPass(CreatorPrincipal creator,WeChatPurchases.Pass request) {
+        if(wechat==null || !passAllowed(creator,request.paymentMethod()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"付款方式未开放");
+        var order=wechat.reservePass(creator,request,gateway.provider(),gateway.merchantId(),gateway.environment(),
+            row->enqueueOrderReconciliation(row,true));
+        return resume(creator,order.id());
+    }
+
     String wechatH5Origin() { return wechatH5 == null ? null : wechatH5.availableOrigin(); }
 
     Map<String,Object> createWeChat(CreatorPrincipal creator,String quoteId) {
@@ -892,6 +906,10 @@ public final class StripePaymentService implements VerifiedPaymentProcessor {
         if (amount<=0||!currency.equals(row.get("currency"))) throw new IllegalStateException("Stripe dispute amount/currency mismatch");
         String status=text(dispute.path("status"));
         String owner=(String)row.get("creator_id"),orderId=(String)row.get("id"),capture=(String)row.get("provider_capture_id");
+        if(wechat!=null && wechat.recurringOrder(row)) {
+            return new Resolution(true,"membership-dispute:"+disputeId,()->db.update(
+                "UPDATE wechat_payment_quote SET review_required=TRUE WHERE order_id=? AND owner_id=?",orderId,owner),owner);
+        }
         if("won".equals(status)){
             var prior=db.queryForList("SELECT * FROM p0_credit_dispute WHERE provider='STRIPE' AND merchant=? AND environment=? AND external_id=?",gateway.merchantId(),gateway.environment(),disputeId);
             if(prior.size()==1&&"LOST".equals(prior.get(0).get("state"))&&prior.get(0).get("loss_minor") instanceof Number knownLoss&&knownLoss.longValue()>0){

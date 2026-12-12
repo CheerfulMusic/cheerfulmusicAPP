@@ -18,6 +18,15 @@ public class StripePaymentController {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private PayPalMemberships paypalMemberships;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private WeChatPurchases wechat;
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private PayPalPaymentService paypalOrders;
+
+    @PostMapping("/api/app/membership/passes")
+    public Map<String,Object> purchasePass(@AuthenticationPrincipal CreatorPrincipal creator,
+                                            @RequestBody WeChatPurchases.Pass request) {
+        if("paypal".equals(request.paymentMethod()) && paypalOrders!=null)return paypalOrders.createPass(creator,request);
+        return payments.createPass(creator,request);
+    }
+
     @GetMapping("/api/app/stripe/membership")
     public Map<String,Object> membership(@AuthenticationPrincipal CreatorPrincipal creator) {
         var stripe=memberships.status(creator,payments.membershipSalesAllowed(creator));
@@ -53,6 +62,14 @@ public class StripePaymentController {
         }
         annualOptions.add(Map.of("id","paypal","enabled",Boolean.TRUE.equals(paypal.get("annualAvailable"))));
         result.put("annualPaymentMethods",annualOptions);
+        var passMethods=new java.util.ArrayList<String>();
+        if(wechatReady)passMethods.add("wechat_pay");
+        if(wechat!=null && wechat.usdInstalled()) {
+            for(String method:java.util.List.of("card","apple_pay"))
+                if(payments.passAllowed(creator,method))passMethods.add(method);
+            if(paypalOrders!=null && !paypalOrders.checkoutPaused() && paypalOrders.membershipPurchasingReady(creator))passMethods.add("paypal");
+        }
+        result.put("passMethods",passMethods);
         if(wechat!=null)wechat.enrich(creator.id(),result,payments.membershipSalesAllowed(creator));
         return result;
     }

@@ -20,6 +20,13 @@ public final class MembershipPaymentFunding {
               AND o.creator_id=p.owner_id AND o.status='PAID' AND o.currency='CNY'
               AND o.amount*100=f.cny_minor
         """;
+    private static final String FULL_USD_PASS_REFUND = """
+        SELECT 1 FROM wechat_payment_quote f JOIN payment_order o ON o.id=f.order_id
+            WHERE f.period_ref=p.invoice_ref AND f.owner_id=p.owner_id AND f.kind='MONTH'
+              AND f.pass_method IS NOT NULL AND f.unfunded=TRUE AND f.usd_minor>0 AND f.refund_minor=f.usd_minor
+              AND p.currency='USD' AND p.price_minor=f.usd_minor
+              AND o.creator_id=p.owner_id AND o.status='PAID' AND o.currency='USD' AND o.amount*100=f.usd_minor
+        """;
     private final JdbcTemplate db;
     private volatile boolean installed;
 
@@ -44,6 +51,7 @@ public final class MembershipPaymentFunding {
     /** Only a fully confirmed refund releases the calendar; a dispute or pending refund does not. */
     public String calendarPeriodFilter(String readLock) {
         return (installed() ? " AND NOT EXISTS (" + FULL_STRIPE_REFUND + readLock + ")" : "")
+            + (hasTable("membership_pass_refund") ? " AND NOT EXISTS (" + FULL_USD_PASS_REFUND + readLock + ")" : "")
             + (hasTable("wechat_payment_quote") ? " AND NOT EXISTS (" + FULL_WECHAT_REFUND + readLock + ")" : "");
     }
 

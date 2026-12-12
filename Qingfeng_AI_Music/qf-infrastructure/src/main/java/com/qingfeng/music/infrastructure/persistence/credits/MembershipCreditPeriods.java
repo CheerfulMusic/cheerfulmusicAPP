@@ -161,8 +161,12 @@ public final class MembershipCreditPeriods {
             String batchMatch = " WHERE owner_id=? AND membership_period_ref=? AND source_type='MONTHLY'";
             var states = db.queryForList("SELECT status FROM p0_credit_batch" + batchMatch + " FOR UPDATE",
                     String.class, owner, invoice);
-            String funded = states.size() == MONTHS_PER_YEAR ? "TIMED" : "ACTIVE";
-            if ((states.size() != 1 && states.size() != MONTHS_PER_YEAR)
+            String plan = db.queryForObject("SELECT plan_code FROM membership_period WHERE owner_id=? AND invoice_ref=?",
+                String.class, owner, invoice);
+            int expected = plan.endsWith(Period.ANNUAL_SUFFIX) ? MONTHS_PER_YEAR :
+                plan.endsWith(Period.QUARTERLY_SUFFIX) ? MONTHS_PER_QUARTER : 1;
+            String funded = expected > 1 ? "TIMED" : "ACTIVE";
+            if (states.size() != expected
                     || states.stream().anyMatch(state -> !funded.equals(state) && !"UNFUNDED".equals(state)))
                 throw new IllegalStateException("Unexpected monthly credit batch state");
             String next = unfunded ? "UNFUNDED" : funded;
