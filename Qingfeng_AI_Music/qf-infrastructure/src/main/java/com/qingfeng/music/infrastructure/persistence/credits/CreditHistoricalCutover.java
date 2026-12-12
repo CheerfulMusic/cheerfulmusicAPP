@@ -752,8 +752,8 @@ public final class CreditHistoricalCutover {
                 }
                 if (version == 92) {
                     String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
-                    require("V92__usd_membership_passes.sql".equals(name) && (int) crc.getValue() == -1177331308
-                            && "9175459289ffe41a71e6c3c99970b1bb39bd53b5b80c5dc96764dfa29a1f7eb7".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
+                    require("V92__usd_membership_passes.sql".equals(name) && (int) crc.getValue() == -1760302142
+                            && "a6bb90805850db82a442f523c593d1ef23c92286e799ccfb7b1847f1398547c0".equals(digest(normalized.getBytes(StandardCharsets.UTF_8))),
                             "HISTORY_UNAPPROVED_RESOURCE_EXTENSION");
                 }
                 if (version == 93) {

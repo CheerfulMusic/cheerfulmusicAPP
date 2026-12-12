@@ -117,6 +117,8 @@ FEATURE_MIGRATION_SHA256 = {
     "V89__song_share_video_jobs.sql": "ffdec75f81e01b2ef32a99efccc4bde77226d390553521a54ce2db7a421c6899",
     "V90__image_review_recovery.sql": "d5606508e2e86c7b546ce751a0abc4b28551e2d5a7cffa101f812f13d3799d58",
     "V91__text_review_recovery.sql": "686de5cf771e0ab1993d101794c8cd206efdcef0726d107212860e3f921c3505",
+    "V92__usd_membership_passes.sql": "a6bb90805850db82a442f523c593d1ef23c92286e799ccfb7b1847f1398547c0",
+    "V93__paypal_renewal_schedule.sql": "7da229cceca31d9cff303d15def8a1c429088f3a0e7e1bb8a817ad785356e223",
     "V79__membership_recovery.sql": "c399e22686bbdb62615dba99a46ce986c01e1a236073b52c45e5492d464d5440",
     "V78__paypal_direct_memberships.sql": "5f5a0fb6d68ac62dfa58af70b5551eb93c2734cdc0894ff5fc4b1a73d5c3c386",
     "V77__membership_checkout_payment_method.sql": "898e29cc67dc75c6c452a40fadc69a844efdc7cf91f8f8a2098c3eb5b86c6328",
@@ -309,6 +311,8 @@ def verify_migration_set(normalized):
         ("V89__song_share_video_jobs.sql", "songShareVideoJobsVersion"),
         ("V90__image_review_recovery.sql", "imageReviewRecoveryVersion"),
         ("V91__text_review_recovery.sql", "textReviewRecoveryVersion"),
+        ("V92__usd_membership_passes.sql", "usdMembershipPassVersion"),
+        ("V93__paypal_renewal_schedule.sql", "paypalRenewalScheduleVersion"),
     ):
         if name not in normalized:
             break
@@ -520,8 +524,13 @@ def verify_contract(jar, contract_path, trusted_sha, expected_source):
 def us_release_history(jar, artifact, *, first_version=78):
     """Return the US Flyway rows from the verified package, up to its actual last migration."""
     versions = artifact['migrationContract']
+    passes = {'usdMembershipPassVersion':'92', 'paypalRenewalScheduleVersion':'93'}
+    extended = any(key in versions for key in passes)
+    if extended and (versions.get('textReviewRecoveryVersion') != '91'
+                     or any(versions.get(k) != v for k,v in passes.items())):
+        raise GateError('Incomplete V93 migration contract')
     if versions.get('textReviewRecoveryVersion') == '91':
-        last = 91
+        last = 93 if extended else 91
         required = {'annualMembershipCreditVersion':'84', 'stripeMembershipReceiptCheckVersion':'85',
                     'paypalCheckoutCancellationVersion':'86', 'wechatH5PaymentVersion':'87',
                     'discoverSongTitleLockVersion':'88', 'songShareVideoJobsVersion':'89',

@@ -384,6 +384,8 @@ class GateTests(unittest.TestCase):
         reference_name = "V55__generation_audio_reference.sql"
         community_name = "V56__discover_song_community.sql"
         for name, version, key in (
+            ("V93__paypal_renewal_schedule.sql", "93", "paypalRenewalScheduleVersion"),
+            ("V92__usd_membership_passes.sql", "92", "usdMembershipPassVersion"),
             ("V91__text_review_recovery.sql", "91", "textReviewRecoveryVersion"),
             ("V90__image_review_recovery.sql", "90", "imageReviewRecoveryVersion"),
             ("V89__song_share_video_jobs.sql", "89", "songShareVideoJobsVersion"),

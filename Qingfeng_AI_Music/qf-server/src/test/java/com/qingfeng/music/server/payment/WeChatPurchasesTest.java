@@ -56,7 +56,22 @@ class WeChatPurchasesTest {
         ReflectionTestUtils.setField(purchases,"packOrders",packs);
     }
     // H2 2.4 retains a DDL session in constant-set CHECKs; keep that session alive for the test.
-    void migrate(String...files) throws Exception { for(String name:files)new ResourceDatabasePopulator(new ClassPathResource("db/migration/"+name)).populate(schemaConnection); }
+    void migrate(String... files) throws Exception {
+        for (String name : files) {
+            var migration = new ClassPathResource("db/migration/" + name);
+            if (name.equals("V92__usd_membership_passes.sql")) {
+                // H2 has a single collation. Run the same ALTERs and unwrap the MySQL prepared DDL.
+                String sql = migration.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+                int table = sql.indexOf("CREATE TABLE membership_pass_refund");
+                String ddl = sql.substring(0, sql.indexOf("SET @qf_pass_refund_ddl"))
+                        + sql.substring(table, sql.indexOf(" DEFAULT CHARACTER SET", table)) + ";";
+                new ResourceDatabasePopulator(new org.springframework.core.io.ByteArrayResource(
+                        ddl.getBytes(java.nio.charset.StandardCharsets.UTF_8))).populate(schemaConnection);
+            } else {
+                new ResourceDatabasePopulator(migration).populate(schemaConnection);
+            }
+        }
+    }
     @AfterEach void closeSchemaConnection() throws Exception { if(schemaConnection!=null)schemaConnection.close(); }
     Map<String,Object> quote(String kind,String plan,String sku,String period) { return purchases.quote(a,kind,plan,sku,period); }
     String reserve(Map<String,Object> quote) { return purchases.reserve(a,(String)quote.get("quoteId")); }

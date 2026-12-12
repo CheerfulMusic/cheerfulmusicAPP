@@ -34,6 +34,7 @@ V86_REGISTERED = {
     'FinalWriterJdbcGate$Guard.class': 'ba9ebd250273a1e2ca79e2703be1401210908e3b15261e8a53435229bf833bff',
 }
 V87_REGISTERED = {**V86_REGISTERED, CORE: '6b32ded88195798c9eb68bc6fbefd907af90e7a1892852fc53f663abe5c156f8'}
+V91_REGISTERED = {**V86_REGISTERED, CORE: '2fd00ff7d9e3b1a769d15aeff0d42fbedc4126fd1032f8646f5badcb4ca28b25'}
 
 
 def transition_check(history):
@@ -61,7 +62,7 @@ def compile_classes(javac, source, folder):
 
 def patch_v86_source(text, history, *, baseline=86):
     target = len(history)
-    if ((baseline, target) not in ((86, 87), (87, 91))
+    if ((baseline, target) not in ((86, 87), (87, 91), (91, 93))
             or [r['version'] for r in history] != [str(i) for i in range(1, target + 1)]):
         raise ValueError('A writer transition requires a supported baseline and the complete canonical history')
     original = ('                try(ResultSet r=s.executeQuery("SELECT version,success FROM flyway_schema_history '
@@ -105,7 +106,12 @@ def build(javac, source, jar, out):
     if source_hash in V86_SOURCES:
         rows = us_release_history(jar, artifact, first_version=1)
         target = rows[-1]['version']
-        if target == '91':
+        if target == '93':
+            baseline = '91'
+            baseline_text = patch_v86_source(text, rows[:91], baseline=87)
+            patched = patch_v86_source(text, rows, baseline=91)
+            registry = V91_REGISTERED
+        elif target == '91':
             baseline = '87'
             # Recover the exact registered V87 source from the trusted V86 template, then reproduce its classes.
             baseline_text = patch_v86_source(text, rows[:87])
@@ -140,7 +146,7 @@ def build(javac, source, jar, out):
             baseline_source = baseline_source / source.name
             baseline_source.write_bytes(baseline_text.encode())
             if compile_classes(javac, baseline_source, tmp/'baseline') != registered_classes:
-                raise ValueError('Compiler failed to reproduce the registered V87 guard classes')
+                raise ValueError(f'Compiler failed to reproduce the registered V{baseline} guard classes')
         replacement = tmp/source.name
         replacement.write_bytes((patched if source_hash in V86_SOURCES else patched.replace("\n","\r\n")).encode())
         rebuilt = compile_classes(javac, replacement, tmp/"candidate")

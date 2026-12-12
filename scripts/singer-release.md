@@ -46,6 +46,16 @@ V88 为已发布歌名锁定，V89 为分享视频持久任务，V90、V91 分�
 
 已完成上述升级后的后续同库发布可用 `registered-v91`。旧 V87 制品回退仍使用本窗口已验证的 V87/V91 守卫；不会自动降级数据库。上述说明及本地验证均不代表已执行生产迁移或获得上线授权。
 
+### V91 升至 V93
+
+首次发布使用 `releaseMode=strict`、`writerGuardMode=transition-v91-v93`、`observedSchemaVersion="91"`、`requiresExclusiveDdl=true` 和 `workerBeforePublicA=true`。本次旧版填 `previousLyricsModel=gpt-6.2-sol`，新版填 `expectedLyricsModel=gpt-6.1-sol`，保留 Seed 超时备用。迁移前后尚未切换应用时及恢复旧应用后核对旧模型，切换后逐角色核对新模型。下方通用回执示例以各阶段实际版本为准。
+
+使用已登记 V86 模板复现 V91 类，再生成 V93 守卫和 `v93-transition.patch`。沿用上一节的双节点、三角色、清单与隔离验证要求。守卫只接受完整 V91 或 V93。隔离演练的 `transition-checks.json` 还须证明拒绝 V92，记录 `rejectedIntermediateV92=true`。本地编译探针不能替代正式角色演练。
+
+暂停购买及新任务，排空写事务。A 持有同一连接的迁移锁依次应用 V92 和 V93。V92 保留原人民币报价，新退款表沿用 payment_order.id 的字符集及排序规则。V93 保存 PayPal 首扣计划。B 只等复制追平。若中断在 V92 或部分 DDL，保持暂停，逐表核对并修复，禁止直接恢复流量、跳过校验或删除支付记录。完成后同库发布使用 `registered-v93`。
+
+回退演练的 `retainedRows` 和回退后的行数核验须覆盖 wechat_payment_quote、membership_pass_refund、paypal_renewal_schedule，允许零行。正常回退和 A 灰度失败回退都须在恢复旧应用前取得两端 `verify-rollback-compatibility` 回执。用 `appSha256` 识别当前 API。冻结会员写入（包括回调落账与后台处理），记录 `membershipWritesPaused=true`，核对新增美元报价、预购或赠送转付费订单、季度权益、退款、续费恢复中状态及 PayPal 计划等 V91 无法处理的记录。仅当 `incompatibleMembershipWrites` 为整数 0 才能退回旧应用。存在此类记录时保留数据和暂停状态，改用兼容 V93 的修复版本。完成回退也保留 V93 表及迁移史。
+
 交接文件包含 sourceCommit、jarSha256、contractSha256、topology（us-api-a-b-worker-b）、approvedActions 数组、blockers 数组、profile、timeoutSeconds、workbench 及其 workbenchSha256、albController 及其 albSha256。albController 使用当前 ALB 运维工具 alb-weight.py 的 status、dry-drain、drain、dry-warm、warm、dry-swap、swap、dry-restore、restore 接口。配置中的程序及其依赖放在经校验、仅发布管理员可写的目录。inspect 打印当前版本的有序阶段列表。
 
 每个需要在节点上执行的窗口专用脚本放在 `<窗口目录>/<动作>/<阶段>-A.sh` 或 `-B.sh`，其 SHA-256 放在 plan.json 的 packets 对象中（键取相对路径）。目标节点由入口固定。先在隔离副本审查和演练完整脚本及回执，再登记哈希。每步由本阶段的实际检查产生 PASS 回执，最后一行是含 node、phase、sourceCommit、jarSha256、owner 、status 及非空 observations 对象的 JSON。observations 只保留本步实测的无敏感信息数据。程序提供 QF_RELEASE_NODE、QF_RELEASE_COMMIT、QF_JAR_SHA256、QF_LOCK_OWNER。工作台配置通过现有凭据提供方取值，窗口材料和日志不保存凭据。禁止把手填通过回执当作窗口脚本。
