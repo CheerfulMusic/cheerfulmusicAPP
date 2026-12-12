@@ -141,7 +141,8 @@ public final class StripePaymentMethods {
     }
 
     private static boolean isWechatOffer(String packageId) {
-        if(packageId!=null && packageId.matches("wechat-(month|upgrade)-(basic|standard|premium)-wechat_pay"))return true;
+        if (packageId != null && (packageId.matches("wechat-(month|month-gift|upgrade)-(basic|standard|premium)-wechat_pay")
+                || packageId.matches("wechat-month-(basic|standard|premium)-quarterly-wechat_pay"))) return true;
         if (packageId != null && packageId.endsWith("-wechat_pay")
             && PaymentCatalog.customPack(packageId.substring(0,packageId.length()-"-wechat_pay".length())).isPresent()) return true;
         return WECHAT_CNY_MINI_ID.equals(packageId) || packageId != null && (WECHAT_OFFER.matcher(packageId).matches() || packageId.matches("member-pack-(100|200)-USD-wechat_pay"));

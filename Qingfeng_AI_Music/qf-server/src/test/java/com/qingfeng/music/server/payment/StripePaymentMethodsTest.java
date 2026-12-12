@@ -11,6 +11,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Pure configuration and quote contracts; no database or Stripe requests. */
 class StripePaymentMethodsTest {
+    @Test void storedMembershipOrdersKeepTheirWechatRouteForCheckoutAndRecovery() {
+        for (String tier : List.of("basic", "standard", "premium")) {
+            for (String product : List.of("month-" + tier, "month-gift-" + tier,
+                    "month-" + tier + "-quarterly", "upgrade-" + tier)) {
+                assertEquals("wechat_pay", StripePaymentMethods.checkoutMethodForStoredOffer(
+                        "wechat-" + product + "-wechat_pay"));
+            }
+        }
+        for (String invalid : List.of("month-gift-basic-quarterly", "upgrade-basic-quarterly",
+                "upgrade-gift-basic", "month-unknown-quarterly", "month-basic-annual")) {
+            assertThrows(IllegalArgumentException.class, () -> StripePaymentMethods.checkoutMethodForStoredOffer(
+                    "wechat-" + invalid + "-wechat_pay"));
+        }
+    }
+
     @Test void customMemberQuoteUsesExactCentsAcrossProvidersAndStoredWalletRoutes() {
         var settings = wechat("US").withProperty("qingfeng.membership.packs-enabled","true");
         var catalog = new PaymentCatalog(settings);
