@@ -95,7 +95,7 @@
       "adapter": "openai_limits",
       "keyEnv": "QF_MONITOR_OPENAI_ADMIN_KEY",
       "project": "proj_REPLACE",
-      "model": "gpt-6.2-sol"
+      "model": "gpt-6.1-sol"
     },
     "gpt-costs": {
       "adapter": "openai_costs",

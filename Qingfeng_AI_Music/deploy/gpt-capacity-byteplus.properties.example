@@ -1,9 +1,9 @@
 # Explicit production capacity profile; load on every API and lyric worker.
-# Limits verified against the production GPT 6.2 response headers on 2026-12-08.
+# Recheck GPT 6.1 project limits before release. The example ceilings were measured on GPT 6.2.
 # This is a quota ceiling, not a paid traffic generator or a throughput certificate.
 qingfeng.singer.limited=false
-qingfeng.providers.openai.model=gpt-6.2-sol
-qingfeng.lyrics.openai.model=gpt-6.2-sol
+qingfeng.providers.openai.model=gpt-6.1-sol
+qingfeng.lyrics.openai.model=gpt-6.1-sol
 qingfeng.lyrics.provider=openai
 qingfeng.lyrics.seed-fallback-enabled=true
 qingfeng.lyrics.seed-primary-timeout-ms=80000

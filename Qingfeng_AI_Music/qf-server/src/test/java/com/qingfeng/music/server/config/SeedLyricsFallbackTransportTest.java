@@ -40,7 +40,7 @@ class SeedLyricsFallbackTransportTest {
             var result=writer(server,Duration.ofSeconds(15)).write(WORK,"zh-CN");
             assertEquals("OPENAI",result.source());
             assertEquals(2,server.calls(GPT).size());
-            assertEquals("gpt-6.2-sol",server.calls(GPT).get(0).body().path("model").asText());
+            assertEquals("gpt-6.1-sol",server.calls(GPT).get(0).body().path("model").asText());
             assertTrue(server.calls(SEED).isEmpty());
         }
     }

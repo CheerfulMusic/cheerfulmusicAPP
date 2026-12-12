@@ -133,7 +133,7 @@ qingfeng:
     # base-url 必须与签发 key 的平台配套，不能混用阿里云百炼官方域名 dashscope.aliyuncs.com。
     # 密钥严禁写入仓库：由服务器私有配置 qingfeng.providers.qwen.api-key，
     # 或环境变量 aliyunqingfengKEY / DASHSCOPE_API_KEY 注入。
-    # 整首文字歌词默认使用 OpenAI GPT-6.2 Sol。BytePlus 备用写词只接受独立的 BYTEPLUS_API_KEY。
+    # 整首文字歌词默认使用 OpenAI GPT-6.1 Sol。BytePlus 备用写词只接受独立的 BYTEPLUS_API_KEY。
     qwen:
       model: qwen3.8-flash
       # 只配到 /v1 即可，代码会自动补齐 /chat/completions。

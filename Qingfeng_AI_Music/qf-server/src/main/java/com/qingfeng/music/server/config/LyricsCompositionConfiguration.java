@@ -22,7 +22,7 @@ public class LyricsCompositionConfiguration {
     private static final String OPENAI_ENDPOINT = "https://api.openai.com/v1/responses";
     private static final String BYTEPLUS_ENDPOINT = "https://ark.ap-southeast.bytepluses.com/api/v3/chat/completions";
     private static final String GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-    private static final String PREVIOUS_OPENAI_MODEL = "gpt-6.1-sol";
+    private static final String PREVIOUS_OPENAI_MODEL = "gpt-6.2-sol";
     @Bean InspirationRewriter inspirationRewriter(Environment env){return RewriteProviderSettings.writer(env);}
     // 无数据库的 local 演示环境没有积分账本，改写降级为不计费；mysql/test 下正常计费。
     @Bean InspirationRewriteService inspirationRewriteService(InspirationRewriter writer,Environment env,org.springframework.beans.factory.ObjectProvider<com.qingfeng.music.credits.RewriteCharges> charges){return new InspirationRewriteService(writer,env.getProperty("qingfeng.inspiration.rewrite.enabled",Boolean.class,true),env.getProperty("qingfeng.inspiration.rewrite.concurrent-global",Integer.class,4),charges.getIfAvailable(() -> com.qingfeng.music.credits.RewriteCharges.FREE));}
@@ -95,9 +95,11 @@ public class LyricsCompositionConfiguration {
         boolean seed=seedFallbackEnabled(env);
         var backup=seed ? stagedRoute(env,"byteplus",bytePlusWriter(env),bytePlusModel(env),BYTEPLUS_ENDPOINT) : gemini;
         var draining=new ArrayList<com.qingfeng.music.server.ai.SummitLyrics.Route>();
-        if (!PREVIOUS_OPENAI_MODEL.equals(primary.model())) {
-            var previous=new OpenAiLyricsWriter(openAiKey(env),PREVIOUS_OPENAI_MODEL,openAiProxy(env));
-            draining.add(stagedRoute(env,"openai",previous,PREVIOUS_OPENAI_MODEL,OPENAI_ENDPOINT));
+        // Resume in-flight jobs with their recorded model, including during a rollback.
+        for (String model : java.util.List.of(OpenAiLyricsWriter.DEFAULT_MODEL,PREVIOUS_OPENAI_MODEL)) {
+            if (model.equals(primary.model())) continue;
+            var previous=new OpenAiLyricsWriter(openAiKey(env),model,openAiProxy(env));
+            draining.add(stagedRoute(env,"openai",previous,model,OPENAI_ENDPOINT));
         }
         if (seed && gemini!=null) draining.add(gemini);
         if (!seed && !bytePlusKey(env).isBlank())

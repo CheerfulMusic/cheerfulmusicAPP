@@ -142,6 +142,21 @@ class LyricsProviderConfigurationTest {
             .withProperty("qingfeng.providers.qwen.api-key", "offline-key")).isConfigured());
     }
 
+    @Test void seedLyricsUseSol61ForNewWorkAndRetainSol62ForRecovery() {
+        var env=new MockEnvironment().withProperty("qingfeng.lyrics.seed-fallback-enabled","true")
+            .withProperty("qingfeng.providers.openai.model","gpt-6.2-sol")
+            .withProperty("OPENAI_API_KEY","offline-openai")
+            .withProperty("BYTEPLUS_API_KEY","offline-byteplus");
+        var staged=config.summitLyrics(org.mockito.Mockito.mock(org.springframework.jdbc.core.JdbcTemplate.class),
+            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class),env,
+            org.mockito.Mockito.mock(com.qingfeng.music.server.ai.AiTextQuota.class));
+        var primary=(com.qingfeng.music.server.ai.SummitLyrics.Route)
+            org.springframework.test.util.ReflectionTestUtils.getField(staged,"primary");
+        assertEquals("gpt-6.1-sol",primary.model());
+        var draining=(java.util.List<?>)org.springframework.test.util.ReflectionTestUtils.getField(staged,"drainingRoutes");
+        assertEquals(1,draining.size());
+        assertEquals("gpt-6.2-sol",((com.qingfeng.music.server.ai.SummitLyrics.Route)draining.get(0)).model());
+    }
     @Test void seedFallbackUsesItsOwnCredentialsAndOneRouteForFullTextEntries() {
         var env = new MockEnvironment()
             .withProperty("qingfeng.lyrics.seed-fallback-enabled", "true")

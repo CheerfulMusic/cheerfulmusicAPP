@@ -14,7 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Full-song creation returns structured metadata, then refines only lyrics within one shared deadline. */
 public final class OpenAiLyricsWriter implements LyricsWriter {
-    public static final String DEFAULT_MODEL = "gpt-6.2-sol";
+    public static final String DEFAULT_MODEL = "gpt-6.1-sol";
     private static final System.Logger LOG = System.getLogger(OpenAiLyricsWriter.class.getName());
     private final String key, model;
     private final URI endpoint;

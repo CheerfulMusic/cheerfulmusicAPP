@@ -48,8 +48,8 @@ qingfeng.cover.directory=/var/lib/qingfeng-music/covers
 # Reliability components: opt-in after V34-V37 migrations and private infrastructure validation.
 qingfeng.redis.enabled=false
 qingfeng.agent.admission.mode=db
-# Full-song text lyrics prefer GPT-6.2 Sol. The Seed fallback is opt-in.
-# qingfeng.lyrics.openai.model=gpt-6.2-sol
+# Full-song text lyrics prefer GPT-6.1 Sol. The Seed fallback is opt-in.
+# qingfeng.lyrics.openai.model=gpt-6.1-sol
 # qingfeng.lyrics.seed-fallback-enabled=false
 # qingfeng.lyrics.seed-primary-timeout-ms=30000
 # The BytePlus API key comes from private qingfeng.providers.byteplus.api-key or BYTEPLUS_API_KEY.
