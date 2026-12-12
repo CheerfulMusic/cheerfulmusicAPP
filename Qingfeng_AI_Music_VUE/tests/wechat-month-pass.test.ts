@@ -124,6 +124,24 @@ it('validates the real HTTP quote contract and keeps both order currencies',()=>
   expect(orderAmount({orderId:'a',provider:'stripe',status:'PAID',amount:71.28,currency:'CNY',originalUsdMinor:990})).toBe('CNY ¥71.28 (US$9.90)')
 })
 
+it('refreshes the pending order on QR close so the original payment can be resumed', async () => {
+  request.mockResolvedValueOnce(quote).mockResolvedValueOnce({
+    orderId:'order-a', status:'PENDING', credits:100,
+    wechatQrData:'weixin://fixture/order-a', qrExpiresAt:quote.expiresAt,
+  })
+  const refreshed=vi.fn(), root=document.createElement('div')
+  const app=createApp(WeChatQuoteDialog,{onRefresh:refreshed})
+  const vm=app.mount(root) as unknown as {open:(s:unknown)=>Promise<void>}
+  await vm.open({kind:'MONTH',plan:'basic',packageId:'gift-conversion'})
+  root.querySelector<HTMLButtonElement>('.quote-pay')!.click()
+  await vi.waitFor(()=>expect(root.querySelector('.recharge-wechat-qr img')).not.toBeNull())
+  root.querySelector('dialog')!.dispatchEvent(new Event('close'))
+  await flush()
+  expect(refreshed).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledTimes(2)
+  app.unmount()
+})
+
 it('displays the original order QR code without a hosted billing form and checks real payment status',async()=>{
   request.mockResolvedValueOnce(quote).mockResolvedValueOnce({orderId:'order-a',status:'PENDING',credits:100,
     wechatQrData:'weixin://fixture/order-a',qrExpiresAt:'2099-01-01T00:00:00Z'})

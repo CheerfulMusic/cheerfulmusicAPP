@@ -125,7 +125,15 @@ async function checkPayment() {
   } catch { error.value = en.value ? 'Unable to check payment. Retry on this order.' : '暂时无法核对，请在原订单重试。' }
   finally { busy.value = false }
 }
-function closed() { opened.value=false; qrImage.value=''; h5Url.value=''; payment.value=undefined; ++run }
+function closed() {
+  const pending = payment.value?.status === 'PENDING' && quoteOwner === currentCreatorId()
+  opened.value = false
+  qrImage.value = ''
+  h5Url.value = ''
+  payment.value = undefined
+  ++run
+  if (pending) emit('refresh')
+}
 watch(() => opened.value ? currentCreatorId() : '', owner => { if (opened.value && owner !== quoteOwner) { dialog.value?.close(); closed() } })
 const expiryTimer = window.setInterval(() => {
   if (qrImage.value && payment.value?.qrExpiresAt && Date.parse(payment.value.qrExpiresAt) <= Date.now()) {
